@@ -237,7 +237,7 @@ fun DetailPengumumanScreen(
 fun BantuanSosialScreen(
     onBackClick: () -> Unit
 ) {
-    val list = MockData.bantuanSosialList
+    val list by AppRepository.programBansosList.collectAsState()
 
     Scaffold(
         topBar = {
@@ -308,7 +308,7 @@ fun BantuanSosialScreen(
 
                         Text(text = "Sasaran: ${item.kriteria}", style = MaterialTheme.typography.bodySmall.copy(color = RTMuted))
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = "Periode: ${item.periode} • Kuota: ${item.jumlahPenerima} Keluarga", style = MaterialTheme.typography.bodySmall.copy(color = RTMuted))
+                        Text(text = "Periode: ${item.periode} • Kuota: ${item.kuota} Keluarga", style = MaterialTheme.typography.bodySmall.copy(color = RTMuted))
                     }
                 }
             }
@@ -404,19 +404,12 @@ fun ProfilKeluargaScreen(
 ) {
     val currentUser by AppRepository.currentUser.collectAsState()
     val wargaList by AppRepository.wargaList.collectAsState()
-    val currentWarga = wargaList.find {
-        (currentUser.familyId != null && it.id == currentUser.familyId) ||
-        (currentUser.phoneNumber.isNotBlank() && it.noHp.replace(" ", "") == currentUser.phoneNumber.replace(" ", "")) ||
-        it.namaLengkap.equals(currentUser.fullName, ignoreCase = true)
-    }
-    val user = currentWarga ?: Warga(
-        id = currentUser.familyId ?: currentUser.id,
-        noKk = "-",
-        namaKepalaKeluarga = currentUser.fullName,
-        blokRumah = currentUser.address.substringBefore(", RT").ifBlank { "RT 06 / RW 01" },
-        noHp = currentUser.phoneNumber,
-        jumlahAnggota = 1
-    )
+    val currentWarga = AppRepository.getCurrentWarga(currentUser, wargaList)
+    val displayNama = (currentWarga?.namaKepalaKeluarga ?: currentUser.fullName).ifBlank { "Warga RT 06" }
+    val displayBlok = (currentWarga?.blokRumah ?: currentUser.address.substringBefore(", RT")).ifBlank { "RT 06" }
+    val displayNoKk = currentWarga?.noKk?.ifBlank { "-" } ?: "-"
+    val displayNoHp = (currentWarga?.noHp ?: currentUser.phoneNumber).ifBlank { "-" }
+    val displayAnggota = currentWarga?.jumlahAnggota ?: 1
     var showChangePasswordDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -461,7 +454,7 @@ fun ProfilKeluargaScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = user.namaKepalaKeluarga.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifEmpty { "W" },
+                            text = displayNama.split(" ").filter { it.isNotBlank() }.take(2).map { it.take(1).uppercase() }.joinToString("").ifEmpty { "W" },
                             style = MaterialTheme.typography.titleLarge.copy(color = RTWhite, fontWeight = FontWeight.Bold)
                         )
                     }
@@ -469,11 +462,11 @@ fun ProfilKeluargaScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = user.namaKepalaKeluarga,
+                        text = displayNama,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = RTText, fontSize = 18.sp)
                     )
                     Text(
-                        text = "Kepala Keluarga • ${user.blokRumah}",
+                        text = "Kepala Keluarga • $displayBlok",
                         style = MaterialTheme.typography.bodySmall.copy(color = RTMuted, fontSize = 13.sp)
                     )
                 }
@@ -493,10 +486,10 @@ fun ProfilKeluargaScreen(
                     Text(text = "Informasi Kependudukan", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = RTText, fontSize = 15.sp))
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    ProfileItemRow("Nomor Kartu Keluarga", user.noKk)
-                    ProfileItemRow("Alamat / Blok", "${user.blokRumah}, RT 06 / RW 01")
-                    ProfileItemRow("Nomor Ponsel", user.noHp)
-                    ProfileItemRow("Jumlah Anggota", "${user.jumlahAnggota} Jiwa")
+                    ProfileItemRow("Nomor Kartu Keluarga", displayNoKk)
+                    ProfileItemRow("Alamat / Blok", "$displayBlok, RT 06 / RW 01")
+                    ProfileItemRow("Nomor Ponsel", displayNoHp)
+                    ProfileItemRow("Jumlah Anggota", "$displayAnggota Jiwa")
                     ProfileItemRow("Status Iuran", "Aktif (Iuran Bulanan)")
                 }
             }
@@ -587,14 +580,16 @@ fun ProfileItemRow(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(color = RTMuted, fontSize = 13.sp),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(0.42f)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = value,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelLarge.copy(color = RTText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            style = MaterialTheme.typography.labelLarge.copy(color = RTText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
+            modifier = Modifier.weight(0.58f)
         )
     }
 }

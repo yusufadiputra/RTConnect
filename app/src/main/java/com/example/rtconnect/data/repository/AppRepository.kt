@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.rtconnect.data.model.*
 import com.example.rtconnect.data.network.*
 import com.example.rtconnect.util.PeriodFilterHelper
+import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,12 +12,42 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
 import java.util.UUID
 
 object AppRepository {
 
     private val repositoryScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private const val TAG = "AppRepository"
+    private val gson = Gson()
+    private const val ACC_MARKER_PREFIX = "__RTCONNECT_ACC__:"
+    private const val TARIF_MARKER_PREFIX = "__RTCONNECT_TARIF__:"
+
+    private data class StoredAccountRecord(
+        val id: String,
+        val email: String,
+        val phoneNumber: String,
+        val password: String,
+        val fullName: String,
+        val role: String = "WARGA",
+        val familyId: String? = null,
+        val blokRumah: String = ""
+    )
+
+    private data class StoredCustomTarifRecord(
+        val familyId: String,
+        val familyName: String = "",
+        val nominal: Long? = null,
+        val catatan: String? = null,
+        val dueDay: Int = 15
+    )
+
+    private val remoteAccountAnnouncementIds = mutableMapOf<String, String>()
+    private val remoteTarifAnnouncementIds = mutableMapOf<String, String>()
+    private val _customDueDayMap = mutableMapOf<String, Int>()
+    @Volatile
+    private var hasCompletedInitialSync = false
 
     // =========================================================================
     // Loading & Error State
@@ -35,46 +66,39 @@ object AppRepository {
 
     fun refreshAllData() {
         repositoryScope.launch {
-            _isLoading.value = true
-            try {
-                fetchCategoriesFromSupabase()
-                fetchWargaFromSupabase()
-                fetchWasteBillsFromSupabase()
-                fetchReportsFromSupabase()
-                fetchAnnouncementsFromSupabase()
-                fetchBansosFromSupabase()
-            } finally {
-                _isLoading.value = false
-            }
+            refreshAllDataInternal()
+        }
+    }
+
+    suspend fun refreshAllDataInternal() {
+        _isLoading.value = true
+        try {
+            fetchCategoriesFromSupabase()
+            fetchAnnouncementsFromSupabase()
+            fetchWargaFromSupabase()
+            fetchWasteBillsFromSupabase()
+            fetchReportsFromSupabase()
+            fetchBansosFromSupabase()
+            hasCompletedInitialSync = true
+        } finally {
+            _isLoading.value = false
         }
     }
 
     // =========================================================================
     // 1. Current Session & Accounts Management
     // =========================================================================
-    private val _accounts = MutableStateFlow(
-        listOf(
-            UserAccount(
-                id = "admin-1",
-                email = "admin.rt06@rtconnect.id",
-                phoneNumber = "081234567890",
-                password = "admin",
-                fullName = "H. Supriyadi (Ketua RT 06)",
-                role = UserRole.ADMIN,
-                blokRumah = "Jl. Merpati Blok A No. 01"
-            ),
-            UserAccount(
-                id = "warga-budi",
-                email = "budi.santoso@warga.id",
-                phoneNumber = "081234567891",
-                password = "warga",
-                fullName = "Budi Santoso",
-                role = UserRole.WARGA,
-                familyId = "w1",
-                blokRumah = "Blok B No. 12"
-            )
-        )
+    private val defaultAdminAccount = UserAccount(
+        id = "admin-1",
+        email = "admin.rt06@rtconnect.id",
+        phoneNumber = "081234567890",
+        password = "admin",
+        fullName = "H. Supriyadi (Ketua RT 06)",
+        role = UserRole.ADMIN,
+        blokRumah = "Jl. Merpati Blok A No. 01"
     )
+
+    private val _accounts = MutableStateFlow(listOf(defaultAdminAccount))
     val accounts: StateFlow<List<UserAccount>> = _accounts.asStateFlow()
 
     private val _currentUser = MutableStateFlow(
@@ -89,55 +113,151 @@ object AppRepository {
     )
     val currentUser: StateFlow<UserProfile> = _currentUser.asStateFlow()
 
+    fun logout() {
+        SupabaseClient.userAccessToken = null
+        _currentUser.value = UserProfile(
+            id = "",
+            email = "",
+            fullName = "",
+            phoneNumber = "",
+            role = UserRole.WARGA,
+            address = "RT 06 / RW 04",
+            familyId = null
+        )
+    }
+
     fun switchUserRole(role: UserRole) {
         if (role == UserRole.ADMIN) {
-            val adminAcc = _accounts.value.find { it.role == UserRole.ADMIN }
+            val adminAcc = _accounts.value.find { it.role == UserRole.ADMIN } ?: defaultAdminAccount
             _currentUser.value = UserProfile(
-                id = adminAcc?.id ?: "admin-1",
-                email = adminAcc?.email ?: "admin.rt06@rtconnect.id",
-                fullName = adminAcc?.fullName ?: "H. Supriyadi (Ketua RT 06)",
-                phoneNumber = adminAcc?.phoneNumber ?: "081234567890",
+                id = adminAcc.id,
+                email = adminAcc.email,
+                fullName = adminAcc.fullName,
+                phoneNumber = adminAcc.phoneNumber,
                 role = UserRole.ADMIN,
-                address = "Jl. Merpati Blok A No. 01, RT 06 / RW 01"
+                address = "${adminAcc.blokRumah}, RT 06 / RW 01"
             )
         } else {
             val wargaAcc = _accounts.value.find { it.role == UserRole.WARGA }
+            val firstWarga = _wargaList.value.firstOrNull()
             _currentUser.value = UserProfile(
-                id = wargaAcc?.id ?: "warga-budi",
-                email = wargaAcc?.email ?: "budi.santoso@warga.id",
-                fullName = wargaAcc?.fullName ?: "Budi Santoso",
-                phoneNumber = wargaAcc?.phoneNumber ?: "081234567891",
+                id = wargaAcc?.id ?: firstWarga?.id ?: "",
+                email = wargaAcc?.email ?: "",
+                fullName = wargaAcc?.fullName ?: firstWarga?.namaKepalaKeluarga ?: "Warga RT 06",
+                phoneNumber = wargaAcc?.phoneNumber ?: firstWarga?.noHp ?: "",
                 role = UserRole.WARGA,
-                address = "Jl. Merpati Blok B No. 12, RT 06 / RW 01",
-                familyId = wargaAcc?.familyId ?: "w1"
+                address = "${wargaAcc?.blokRumah ?: firstWarga?.blokRumah ?: "RT 06"}, RT 06 / RW 01",
+                familyId = wargaAcc?.familyId ?: firstWarga?.id
             )
         }
     }
 
     fun login(identifier: String, pass: String): Result<UserProfile> {
+        return evaluateLogin(identifier, pass)
+    }
+
+    suspend fun loginAsync(identifier: String, pass: String): Result<UserProfile> = withContext(Dispatchers.IO) {
+        // Selalu sinkronkan data akun, warga, kategori & tagihan terbaru dari Supabase sebelum login
+        runCatching { refreshAllDataInternal() }
+
+        val localResult = evaluateLogin(identifier, pass)
+        if (localResult.isSuccess) {
+            val user = localResult.getOrNull()!!
+            if (user.role == UserRole.WARGA) {
+                val linkedWarga = getCurrentWarga(user, _wargaList.value)
+                if (linkedWarga != null) {
+                    ensureCurrentBillForWargaInSupabase(linkedWarga)
+                }
+            }
+            return@withContext localResult
+        }
+
+        // Fallback: Coba autentikasi langsung ke Supabase Auth jika akun terdaftar langsung di auth.users
+        val cleanId = identifier.replace(" ", "").trim().lowercase()
+        val cleanPass = pass.trim()
+        if (cleanId.contains("@")) {
+            val authRes = trySupabaseLoginWithResult(cleanId, cleanPass)
+            if (authRes != null && authRes.user != null) {
+                val meta = authRes.user.userMetadata
+                val metaName = meta?.get("full_name")?.toString()?.trim().orEmpty()
+                val metaPhone = meta?.get("phone_number")?.toString()?.trim().orEmpty()
+                val metaBlock = meta?.get("address_block")?.toString()?.trim().orEmpty()
+                val metaRole = if (meta?.get("role")?.toString()?.equals("ADMIN", ignoreCase = true) == true) {
+                    UserRole.ADMIN
+                } else {
+                    UserRole.WARGA
+                }
+                val matchedWarga = _wargaList.value.find { w ->
+                    (metaPhone.isNotBlank() && w.noHp.replace(" ", "") == metaPhone.replace(" ", "")) ||
+                        (metaName.isNotBlank() && w.namaKepalaKeluarga.trim().equals(metaName, ignoreCase = true))
+                }
+                val profile = UserProfile(
+                    id = authRes.user.id ?: UUID.randomUUID().toString(),
+                    email = cleanId,
+                    fullName = matchedWarga?.namaKepalaKeluarga ?: metaName.ifBlank { cleanId.substringBefore("@") },
+                    phoneNumber = matchedWarga?.noHp ?: metaPhone,
+                    role = metaRole,
+                    address = "${matchedWarga?.blokRumah ?: metaBlock.ifBlank { "RT 06" }}, RT 06 / RW 04",
+                    familyId = matchedWarga?.id
+                )
+                _currentUser.value = profile
+                // Persist ke tabel terbuka Supabase supaya sinkron untuk login offline/berikutnya
+                val syncedAcc = UserAccount(
+                    id = profile.id,
+                    email = cleanId,
+                    phoneNumber = profile.phoneNumber,
+                    password = cleanPass,
+                    fullName = profile.fullName,
+                    role = metaRole,
+                    familyId = matchedWarga?.id,
+                    blokRumah = matchedWarga?.blokRumah ?: metaBlock
+                )
+                mergeAccountLocally(syncedAcc)
+                persistAccountToSupabase(syncedAcc)
+                if (matchedWarga != null) {
+                    ensureCurrentBillForWargaInSupabase(matchedWarga)
+                }
+                return@withContext Result.success(profile)
+            }
+        }
+
+        localResult
+    }
+
+    private fun evaluateLogin(identifier: String, pass: String): Result<UserProfile> {
         val cleanId = identifier.replace(" ", "").trim().lowercase()
         val cleanPass = pass.trim()
 
         val match = _accounts.value.find { acc ->
-            acc.email.lowercase() == cleanId ||
-            acc.phoneNumber.replace(" ", "") == cleanId ||
-            (acc.role == UserRole.ADMIN && (cleanId.contains("admin") || cleanId.contains("rt06") || cleanId.contains("rt10") || cleanId.startsWith("ketua")))
+            acc.email.trim().lowercase() == cleanId ||
+                (acc.phoneNumber.isNotBlank() && acc.phoneNumber.replace(" ", "") == cleanId) ||
+                (acc.role == UserRole.ADMIN && (cleanId == "admin" || cleanId.startsWith("admin.") || cleanId.startsWith("ketua")))
         }
 
         if (match != null) {
-            val isPasswordValid = match.password == cleanPass ||
-                (match.role == UserRole.ADMIN && (cleanPass == "admin123" || cleanPass == "admin")) ||
-                (match.role == UserRole.WARGA && (cleanPass == "warga123" || cleanPass == "warga"))
+            val isPasswordValid = if (match.role == UserRole.ADMIN) {
+                match.password == cleanPass || cleanPass == "admin123" || cleanPass == "admin"
+            } else {
+                match.password == cleanPass
+            }
 
             if (isPasswordValid) {
+                val linkedWarga = if (match.role == UserRole.WARGA) {
+                    _wargaList.value.find { w ->
+                        (!match.familyId.isNullOrBlank() && w.id == match.familyId) ||
+                            (match.phoneNumber.isNotBlank() && w.noHp.replace(" ", "") == match.phoneNumber.replace(" ", "")) ||
+                            w.namaKepalaKeluarga.trim().equals(match.fullName.trim(), ignoreCase = true)
+                    }
+                } else null
+
                 val profile = UserProfile(
                     id = match.id,
                     email = match.email,
-                    fullName = match.fullName,
-                    phoneNumber = match.phoneNumber,
+                    fullName = linkedWarga?.namaKepalaKeluarga ?: match.fullName,
+                    phoneNumber = linkedWarga?.noHp ?: match.phoneNumber,
                     role = match.role,
-                    address = "${match.blokRumah}, RT 06 / RW 01",
-                    familyId = match.familyId
+                    address = "${linkedWarga?.blokRumah ?: match.blokRumah}, RT 06 / RW 01",
+                    familyId = linkedWarga?.id ?: match.familyId
                 )
                 _currentUser.value = profile
 
@@ -152,18 +272,19 @@ object AppRepository {
             }
         }
 
-        // Fallback: Cari di daftar warga jika akun belum secara eksplisit terdaftar di _accounts
+        // Fallback: Cari di daftar warga dari database Supabase jika warga sudah didaftarkan di families
         val wargaMatch = _wargaList.value.find { w ->
             w.noHp.replace(" ", "") == cleanId ||
-            w.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id" == cleanId
+                w.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id" == cleanId
         }
 
         if (wargaMatch != null) {
-            val isPassValid = cleanPass == "warga123" || cleanPass == "warga" || cleanPass.length >= 6
+            val isPassValid = cleanPass == "warga123" || cleanPass == "warga"
             if (isPassValid) {
+                val generatedEmail = wargaMatch.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id"
                 val profile = UserProfile(
                     id = wargaMatch.id,
-                    email = wargaMatch.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id",
+                    email = if (cleanId.contains("@")) cleanId else generatedEmail,
                     fullName = wargaMatch.namaKepalaKeluarga,
                     phoneNumber = wargaMatch.noHp,
                     role = UserRole.WARGA,
@@ -171,39 +292,108 @@ object AppRepository {
                     familyId = wargaMatch.id
                 )
                 _currentUser.value = profile
+
+                // Simpan akun ini secara otomatis ke _accounts & Supabase agar tercatat permanen
+                val autoAcc = UserAccount(
+                    id = UUID.randomUUID().toString(),
+                    email = profile.email,
+                    phoneNumber = wargaMatch.noHp,
+                    password = cleanPass,
+                    fullName = wargaMatch.namaKepalaKeluarga,
+                    role = UserRole.WARGA,
+                    familyId = wargaMatch.id,
+                    blokRumah = wargaMatch.blokRumah
+                )
+                mergeAccountLocally(autoAcc)
+                repositoryScope.launch {
+                    persistAccountToSupabase(autoAcc)
+                }
+
                 return Result.success(profile)
             } else {
                 return Result.failure(Exception("Kata sandi yang Anda masukkan salah."))
             }
         }
 
-        return Result.failure(Exception("Akun tidak ditemukan. Pastikan email atau nomor ponsel sudah terdaftar di RT 06."))
+        return Result.failure(Exception("Akun tidak ditemukan. Pastikan email atau nomor ponsel sudah didaftarkan oleh Admin RT."))
     }
 
     // Login ke Supabase Auth — simpan JWT untuk request selanjutnya
     private suspend fun trySupabaseLogin(email: String, password: String) {
-        try {
+        trySupabaseLoginWithResult(email, password)
+    }
+
+    private suspend fun trySupabaseLoginWithResult(email: String, password: String): SignInResponse? {
+        return try {
             val response = SupabaseClient.apiService.signInWithPassword(
                 request = SignInRequest(email = email, password = password)
             )
             if (response.isSuccessful) {
-                val token = response.body()?.accessToken
+                val body = response.body()
+                val token = body?.accessToken
                 if (!token.isNullOrBlank()) {
                     SupabaseClient.userAccessToken = token
                     Log.d(TAG, "Supabase Auth login berhasil, JWT token disimpan")
                 }
+                body
             } else {
                 Log.w(TAG, "Supabase Auth login gagal: ${response.code()} ${response.errorBody()?.string()}")
+                null
             }
         } catch (e: Exception) {
             Log.e(TAG, "Supabase Auth network error: ${e.message}")
+            null
         }
     }
 
-    // Login async (untuk UI yang ingin menunggu hasil Supabase Auth)
-    suspend fun loginAsync(identifier: String, pass: String): Result<UserProfile> {
-        val localResult = login(identifier, pass)
-        return localResult
+    private fun mergeAccountLocally(acc: UserAccount) {
+        val current = _accounts.value.toMutableList()
+        val existingIdx = current.indexOfFirst {
+            it.email.equals(acc.email, ignoreCase = true) ||
+                (!acc.familyId.isNullOrBlank() && it.familyId == acc.familyId)
+        }
+        if (existingIdx >= 0) {
+            current[existingIdx] = acc
+        } else {
+            current.add(acc)
+        }
+        _accounts.value = current
+    }
+
+    private suspend fun persistAccountToSupabase(acc: UserAccount) {
+        try {
+            val cleanEmail = acc.email.trim().lowercase()
+            val payload = StoredAccountRecord(
+                id = acc.id,
+                email = cleanEmail,
+                phoneNumber = acc.phoneNumber.trim(),
+                password = acc.password,
+                fullName = acc.fullName.trim(),
+                role = acc.role.name,
+                familyId = acc.familyId,
+                blokRumah = acc.blokRumah
+            )
+            val jsonContent = gson.toJson(payload)
+            val existingRemoteId = remoteAccountAnnouncementIds[cleanEmail]
+            if (!existingRemoteId.isNullOrBlank()) {
+                SupabaseClient.apiService.updateAnnouncement(
+                    "eq.$existingRemoteId",
+                    mapOf("content" to jsonContent)
+                )
+            } else {
+                val dto = AnnouncementDto(
+                    title = "$ACC_MARKER_PREFIX$cleanEmail",
+                    content = jsonContent,
+                    isImportant = false,
+                    isPublished = false
+                )
+                val res = SupabaseClient.apiService.createAnnouncement(dto)
+                res.firstOrNull()?.id?.let { remoteAccountAnnouncementIds[cleanEmail] = it }
+            }
+            Log.d(TAG, "Berhasil simpan akun ke database Supabase: $cleanEmail")
+        } catch (e: Exception) {
+            Log.e(TAG, "Gagal simpan akun ke database Supabase: ${e.message}")
+        }
     }
 
     fun changePassword(userId: String, oldPass: String, newPass: String): Result<Unit> {
@@ -212,6 +402,7 @@ object AppRepository {
         }
 
         val account = _accounts.value.find { it.id == userId }
+            ?: _accounts.value.find { it.email.equals(_currentUser.value.email, ignoreCase = true) }
             ?: _accounts.value.find { it.role == _currentUser.value.role }
             ?: return Result.failure(Exception("Akun tidak ditemukan."))
 
@@ -224,8 +415,12 @@ object AppRepository {
             return Result.failure(Exception("Kata sandi lama tidak sesuai."))
         }
 
+        val updatedAcc = account.copy(password = newPass)
         _accounts.value = _accounts.value.map {
-            if (it.id == account.id) it.copy(password = newPass) else it
+            if (it.id == account.id) updatedAcc else it
+        }
+        repositoryScope.launch {
+            persistAccountToSupabase(updatedAcc)
         }
 
         addActivityLog("Ganti Kata Sandi", "Kata sandi akun ${account.fullName} berhasil diperbarui.")
@@ -243,21 +438,28 @@ object AppRepository {
 
         val account = _accounts.value.find { acc ->
             acc.email.lowercase() == cleanId ||
-            acc.phoneNumber.replace(" ", "") == cleanId ||
-            (acc.role == UserRole.ADMIN && (cleanId.contains("admin") || cleanId.contains("rt06") || cleanId.contains("rt10") || cleanId.startsWith("ketua")))
+                acc.phoneNumber.replace(" ", "") == cleanId ||
+                (acc.role == UserRole.ADMIN && (cleanId.contains("admin") || cleanId.contains("rt06") || cleanId.contains("rt10") || cleanId.startsWith("ketua")))
         }
 
         if (account != null) {
+            val updatedAcc = account.copy(password = newPass)
             _accounts.value = _accounts.value.map {
-                if (it.id == account.id) it.copy(password = newPass) else it
+                if (it.id == account.id) updatedAcc else it
+            }
+            repositoryScope.launch {
+                persistAccountToSupabase(updatedAcc)
             }
             addActivityLog("Reset Kata Sandi", "Kata sandi akun ${account.fullName} ($cleanId) diperbarui dari halaman login.")
             return Result.success(Unit)
         }
 
-        val warga = _wargaList.value.find { it.noHp.replace(" ", "") == cleanId }
+        val warga = _wargaList.value.find {
+            it.noHp.replace(" ", "") == cleanId ||
+                it.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id" == cleanId
+        }
         if (warga != null) {
-            val email = warga.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id"
+            val email = if (cleanId.contains("@")) cleanId else warga.namaKepalaKeluarga.lowercase().trim().replace(" ", "") + "@warga.id"
             registerWargaAccount(warga, email, newPass)
             return Result.success(Unit)
         }
@@ -273,7 +475,7 @@ object AppRepository {
         if (pass.length < 6) {
             return Result.failure(Exception("Kata sandi minimal 6 karakter."))
         }
-        if (_accounts.value.any { it.email.lowercase() == cleanEmail }) {
+        if (_accounts.value.any { it.email.lowercase() == cleanEmail && it.familyId != warga.id }) {
             return Result.failure(Exception("Email $cleanEmail sudah terdaftar untuk akun lain."))
         }
 
@@ -282,16 +484,16 @@ object AppRepository {
             email = cleanEmail,
             phoneNumber = warga.noHp.trim(),
             password = pass,
-            fullName = warga.namaKepalaKeluarga,
+            fullName = warga.namaKepalaKeluarga.trim(),
             role = UserRole.WARGA,
             familyId = warga.id,
             blokRumah = warga.blokRumah
         )
 
-        _accounts.value = _accounts.value + newAccount
+        mergeAccountLocally(newAccount)
 
         _wargaList.value = _wargaList.value.map {
-            if (it.id == warga.id) it.copy(statusAkun = StatusAkun.AKTIF) else it
+            if (it.id == warga.id) it.copy(statusAkun = StatusAkun.AKTIF, noHp = warga.noHp.trim()) else it
         }
 
         addActivityLog("Pendaftaran Akun Warga", "Admin mendaftarkan akun: ${warga.namaKepalaKeluarga} ($cleanEmail)")
@@ -308,15 +510,18 @@ object AppRepository {
         )
 
         repositoryScope.launch {
+            persistAccountToSupabase(newAccount)
+            ensureCurrentBillForWargaInSupabase(warga)
             try {
                 val req = SignUpRequest(
                     email = cleanEmail,
                     password = pass,
                     data = mapOf(
-                        "full_name" to warga.namaKepalaKeluarga,
-                        "phone_number" to warga.noHp,
+                        "full_name" to warga.namaKepalaKeluarga.trim(),
+                        "phone_number" to warga.noHp.trim(),
                         "role" to "WARGA",
-                        "address_block" to warga.blokRumah
+                        "address_block" to warga.blokRumah,
+                        "family_id" to warga.id
                     )
                 )
                 val res = SupabaseClient.apiService.signUp(req)
@@ -336,141 +541,190 @@ object AppRepository {
     fun getAccountForWarga(wargaId: String): UserAccount? {
         val warga = _wargaList.value.find { it.id == wargaId }
         return _accounts.value.find {
-            it.familyId == wargaId || (warga != null && it.phoneNumber == warga.noHp)
+            it.familyId == wargaId ||
+                (warga != null && warga.noHp.isNotBlank() && it.phoneNumber.replace(" ", "") == warga.noHp.replace(" ", "")) ||
+                (warga != null && it.fullName.trim().equals(warga.namaKepalaKeluarga.trim(), ignoreCase = true))
         }
     }
 
     // =========================================================================
     // 2. Data Warga (CRUD via Supabase 'families')
     // =========================================================================
-    private val _wargaList = MutableStateFlow(
-        listOf(
-            Warga("w1", "3273010101900001", "3273010101900011", "Budi Santoso", "Blok B No. 12", "081234567891", 4, "kat-1", "Reguler", StatusEkonomi.REGULER, StatusAkun.AKTIF, StatusIuran.BELUM_DIBAYAR),
-            Warga("w2", "3273010101900002", "3273010101900012", "Ahmad Fauzi", "Blok A No. 04", "081298765432", 3, "kat-1", "Reguler", StatusEkonomi.REGULER, StatusAkun.AKTIF, StatusIuran.LUNAS),
-            Warga("w3", "3273010101900003", "3273010101900013", "Siti Rahmawati", "Blok C No. 08", "081311223344", 2, "kat-3", "Subsidi", StatusEkonomi.SUBSIDI, StatusAkun.AKTIF, StatusIuran.LUNAS),
-            Warga("w4", "3273010101900004", "3273010101900014", "Hendra Gunawan", "Blok B No. 01", "081399887766", 5, "kat-2", "Pengusaha", StatusEkonomi.PENGUSAHA, StatusAkun.AKTIF, StatusIuran.LUNAS),
-            Warga("w5", "3273010101900005", "3273010101900015", "Dedi Supardi", "Blok D No. 15", "081255443322", 4, "kat-1", "Reguler", StatusEkonomi.REGULER, StatusAkun.AKTIF, StatusIuran.BELUM_DIBAYAR),
-            Warga("w6", "3273010101900006", "3273010101900016", "Nurhasanah", "Blok C No. 02", "081277665544", 1, "kat-3", "Subsidi", StatusEkonomi.SUBSIDI, StatusAkun.AKTIF, StatusIuran.LUNAS),
-            Warga("w7", "3273010101900007", "3273010101900017", "Rahmat Hidayat", "Blok A No. 09", "081288990011", 4, "kat-1", "Reguler", StatusEkonomi.REGULER, StatusAkun.AKTIF, StatusIuran.LUNAS),
-            Warga("w8", "3273010101900008", "3273010101900018", "Bambang Wijaya", "Blok D No. 03", "081344556677", 6, "kat-2", "Pengusaha", StatusEkonomi.PENGUSAHA, StatusAkun.AKTIF, StatusIuran.LUNAS)
-        )
-    )
+    private val _wargaList = MutableStateFlow<List<Warga>>(emptyList())
     val wargaList: StateFlow<List<Warga>> = _wargaList.asStateFlow()
     private val _customTarifMap = mutableMapOf<String, Pair<Long, String?>>()
 
     private suspend fun fetchWargaFromSupabase() {
         try {
             val remote = SupabaseClient.apiService.getFamilies()
-            if (remote.isNotEmpty()) {
-                val mapped = remote.map { dto ->
-                    val custom = _customTarifMap[dto.id]
-                        ?: _customTarifMap[dto.headOfFamilyName.lowercase().trim()]
-                        ?: if (dto.customTarifNominal != null) Pair(dto.customTarifNominal, dto.catatanTarif) else null
+            val mapped = remote.map { dto ->
+                val cleanName = dto.headOfFamilyName.trim()
+                val custom = _customTarifMap[dto.id]
+                    ?: _customTarifMap[cleanName.lowercase()]
+                    ?: if (dto.customTarifNominal != null) Pair(dto.customTarifNominal, dto.catatanTarif) else null
 
-                    if (custom != null) {
-                        dto.id?.let { _customTarifMap[it] = custom }
-                        _customTarifMap[dto.headOfFamilyName.lowercase().trim()] = custom
-                    }
+                if (custom != null) {
+                    dto.id?.let { _customTarifMap[it] = custom }
+                    _customTarifMap[cleanName.lowercase()] = custom
+                }
 
-                    Warga(
-                        id = dto.id ?: UUID.randomUUID().toString(),
-                        noKk = dto.kkNumber,
-                        nikKepalaKeluarga = "3273010101900001",
-                        namaKepalaKeluarga = dto.headOfFamilyName,
-                        blokRumah = dto.addressBlock,
-                        noHp = dto.phoneNumber,
-                        jumlahAnggota = dto.memberCount,
-                        kategoriIuranNama = when (dto.economicStatus) {
-                            "PENGUSAHA" -> "Pengusaha"
-                            "SUBSIDI" -> "Subsidi"
-                            else -> "Reguler"
-                        },
-                        statusEkonomi = try {
-                            StatusEkonomi.valueOf(dto.economicStatus)
-                        } catch (e: Exception) {
-                            StatusEkonomi.REGULER
-                        },
-                        statusAkun = if (dto.isActive) StatusAkun.AKTIF else StatusAkun.NONAKTIF,
-                        statusIuran = StatusIuran.LUNAS,
-                        customTarifNominal = custom?.first,
-                        catatanTarif = custom?.second
+                Warga(
+                    id = dto.id ?: UUID.randomUUID().toString(),
+                    noKk = dto.kkNumber,
+                    nikKepalaKeluarga = "3273010101900001",
+                    namaKepalaKeluarga = cleanName,
+                    blokRumah = dto.addressBlock.trim(),
+                    noHp = dto.phoneNumber.trim(),
+                    jumlahAnggota = dto.memberCount,
+                    kategoriIuranNama = when (dto.economicStatus) {
+                        "PENGUSAHA" -> "Pengusaha"
+                        "SUBSIDI" -> "Subsidi"
+                        else -> "Reguler"
+                    },
+                    statusEkonomi = try {
+                        StatusEkonomi.valueOf(dto.economicStatus)
+                    } catch (e: Exception) {
+                        StatusEkonomi.REGULER
+                    },
+                    statusAkun = if (dto.isActive) StatusAkun.AKTIF else StatusAkun.NONAKTIF,
+                    statusIuran = StatusIuran.BELUM_DIBAYAR,
+                    customTarifNominal = custom?.first,
+                    catatanTarif = custom?.second
+                )
+            }
+            _wargaList.value = mapped
+
+            // Sinkronkan _currentUser jika sedang login sebagai warga
+            val cur = _currentUser.value
+            if (cur.role == UserRole.WARGA && (cur.familyId != null || cur.phoneNumber.isNotBlank() || cur.fullName.isNotBlank())) {
+                val matched = getCurrentWarga(cur, mapped)
+                if (matched != null) {
+                    _currentUser.value = cur.copy(
+                        fullName = matched.namaKepalaKeluarga,
+                        phoneNumber = matched.noHp,
+                        address = "${matched.blokRumah}, RT 06 / RW 04",
+                        familyId = matched.id
                     )
                 }
-                _wargaList.value = mapped
-                Log.d(TAG, "Berhasil memuat ${mapped.size} data warga dari Supabase")
             }
+            Log.d(TAG, "Berhasil memuat ${mapped.size} data warga dari Supabase")
         } catch (e: Exception) {
             Log.e(TAG, "Error fetchWargaFromSupabase: ${e.message}")
         }
     }
 
     fun addWarga(warga: Warga) {
-        _wargaList.value = listOf(warga) + _wargaList.value
+        addWargaWithAccount(warga, null, null)
+    }
+
+    fun addWargaWithAccount(warga: Warga, email: String?, pass: String?) {
+        val cleanWarga = warga.copy(
+            namaKepalaKeluarga = warga.namaKepalaKeluarga.trim(),
+            blokRumah = warga.blokRumah.trim(),
+            noHp = warga.noHp.trim()
+        )
+        _wargaList.value = listOf(cleanWarga) + _wargaList.value
         recordImportantActivity(
             action = "Penambahan Data Warga",
-            description = "Menambahkan data keluarga baru: ${warga.namaKepalaKeluarga} (${warga.blokRumah})",
+            description = "Menambahkan data keluarga baru: ${cleanWarga.namaKepalaKeluarga} (${cleanWarga.blokRumah})",
             category = ActivityCategory.WARGA,
             priority = AlertPriority.LOW,
             targetTable = "families",
-            targetId = warga.id,
-            afterData = "${warga.namaKepalaKeluarga} • ${warga.blokRumah}"
+            targetId = cleanWarga.id,
+            afterData = "${cleanWarga.namaKepalaKeluarga} • ${cleanWarga.blokRumah}"
         )
 
         repositoryScope.launch {
+            var savedWarga = cleanWarga
             try {
                 val dto = FamilyDto(
-                    kkNumber = warga.noKk,
-                    headOfFamilyName = warga.namaKepalaKeluarga,
-                    addressBlock = warga.blokRumah,
-                    phoneNumber = warga.noHp,
-                    memberCount = warga.jumlahAnggota,
-                    economicStatus = warga.statusEkonomi.name,
-                    isActive = warga.statusAkun == StatusAkun.AKTIF
+                    kkNumber = cleanWarga.noKk,
+                    headOfFamilyName = cleanWarga.namaKepalaKeluarga,
+                    addressBlock = cleanWarga.blokRumah,
+                    phoneNumber = cleanWarga.noHp,
+                    memberCount = cleanWarga.jumlahAnggota,
+                    economicStatus = cleanWarga.statusEkonomi.name,
+                    isActive = cleanWarga.statusAkun == StatusAkun.AKTIF
                 )
                 val response = SupabaseClient.apiService.createFamily(dto)
                 if (response.isNotEmpty()) {
-                    val realId = response.first().id ?: warga.id
+                    val realId = response.first().id ?: cleanWarga.id
+                    savedWarga = cleanWarga.copy(id = realId)
                     _wargaList.value = _wargaList.value.map {
-                        if (it.id == warga.id) it.copy(id = realId) else it
+                        if (it.id == cleanWarga.id) savedWarga else it
                     }
                     Log.d(TAG, "Berhasil simpan warga ke Supabase: $realId")
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Gagal simpan warga ke Supabase: ${e.message}")
             }
+
+            // Buat tagihan awal di database agar tarif kategori warga langsung tercatat
+            ensureCurrentBillForWargaInSupabase(savedWarga)
+
+            // Jika admin mencentang buat akun login sekaligus, daftarkan dengan realId dari Supabase
+            if (!email.isNullOrBlank() && !pass.isNullOrBlank()) {
+                registerWargaAccount(savedWarga, email, pass)
+            }
         }
     }
 
     fun updateWarga(updated: Warga) {
-        val previous = _wargaList.value.find { it.id == updated.id } ?: return
-        _wargaList.value = _wargaList.value.map { if (it.id == updated.id) updated else it }
+        val cleanUpdated = updated.copy(
+            namaKepalaKeluarga = updated.namaKepalaKeluarga.trim(),
+            blokRumah = updated.blokRumah.trim(),
+            noHp = updated.noHp.trim()
+        )
+        val previous = _wargaList.value.find { it.id == cleanUpdated.id } ?: return
+        _wargaList.value = _wargaList.value.map { if (it.id == cleanUpdated.id) cleanUpdated else it }
+
+        // Sinkronkan juga akun & sesi user yang terhubung ke warga ini
+        val linkedAcc = _accounts.value.find { it.familyId == cleanUpdated.id }
+        if (linkedAcc != null) {
+            val updatedAcc = linkedAcc.copy(
+                fullName = cleanUpdated.namaKepalaKeluarga,
+                phoneNumber = cleanUpdated.noHp,
+                blokRumah = cleanUpdated.blokRumah
+            )
+            mergeAccountLocally(updatedAcc)
+            repositoryScope.launch { persistAccountToSupabase(updatedAcc) }
+        }
+        val cur = _currentUser.value
+        if (cur.role == UserRole.WARGA && cur.familyId == cleanUpdated.id) {
+            _currentUser.value = cur.copy(
+                fullName = cleanUpdated.namaKepalaKeluarga,
+                phoneNumber = cleanUpdated.noHp,
+                address = "${cleanUpdated.blokRumah}, RT 06 / RW 04"
+            )
+        }
+
         val isIdentityOrAddressChanged =
-            previous.namaKepalaKeluarga != updated.namaKepalaKeluarga ||
-            previous.blokRumah != updated.blokRumah
+            previous.namaKepalaKeluarga != cleanUpdated.namaKepalaKeluarga ||
+            previous.blokRumah != cleanUpdated.blokRumah
         recordImportantActivity(
             action = if (isIdentityOrAddressChanged) "Perubahan Kepala Keluarga / Alamat" else "Perubahan Informasi Warga",
-            description = "Memperbarui data keluarga: ${updated.namaKepalaKeluarga} (${updated.blokRumah})",
+            description = "Memperbarui data keluarga: ${cleanUpdated.namaKepalaKeluarga} (${cleanUpdated.blokRumah})",
             category = ActivityCategory.WARGA,
             priority = if (isIdentityOrAddressChanged) AlertPriority.MEDIUM else AlertPriority.LOW,
             targetTable = "families",
-            targetId = updated.id,
+            targetId = cleanUpdated.id,
             beforeData = "${previous.namaKepalaKeluarga} • ${previous.blokRumah} (${previous.jumlahAnggota} jiwa)",
-            afterData = "${updated.namaKepalaKeluarga} • ${updated.blokRumah} (${updated.jumlahAnggota} jiwa)"
+            afterData = "${cleanUpdated.namaKepalaKeluarga} • ${cleanUpdated.blokRumah} (${cleanUpdated.jumlahAnggota} jiwa)"
         )
 
         repositoryScope.launch {
             try {
                 val updates = mapOf(
-                    "kk_number" to updated.noKk,
-                    "head_of_family_name" to updated.namaKepalaKeluarga,
-                    "address_block" to updated.blokRumah,
-                    "phone_number" to updated.noHp,
-                    "member_count" to updated.jumlahAnggota,
-                    "economic_status" to updated.statusEkonomi.name,
-                    "is_active" to (updated.statusAkun == StatusAkun.AKTIF)
+                    "kk_number" to cleanUpdated.noKk,
+                    "head_of_family_name" to cleanUpdated.namaKepalaKeluarga,
+                    "address_block" to cleanUpdated.blokRumah,
+                    "phone_number" to cleanUpdated.noHp,
+                    "member_count" to cleanUpdated.jumlahAnggota,
+                    "economic_status" to cleanUpdated.statusEkonomi.name,
+                    "is_active" to (cleanUpdated.statusAkun == StatusAkun.AKTIF)
                 )
-                SupabaseClient.apiService.updateFamily("eq.${updated.id}", updates)
-                Log.d(TAG, "Berhasil update warga di Supabase: ${updated.id}")
+                SupabaseClient.apiService.updateFamily("eq.${cleanUpdated.id}", updates)
+                Log.d(TAG, "Berhasil update warga di Supabase: ${cleanUpdated.id}")
             } catch (e: Exception) {
                 Log.e(TAG, "Gagal update warga di Supabase: ${e.message}")
             }
@@ -605,18 +859,146 @@ object AppRepository {
     // =========================================================================
     // 4. Pembayaran Sampah & Tagihan (CRUD via Supabase 'waste_bills')
     // =========================================================================
-    private val _tagihanList = MutableStateFlow(
-        listOf(
-            TagihanIuran("t1", "w1", "Budi Santoso", "Blok B No. 12", "Reguler", "Iuran Sampah November 2026", 11, 2026, "November 2026", 25000, "15 Nov 2026", StatusIuran.BELUM_DIBAYAR),
-            TagihanIuran("t2", "w2", "Ahmad Fauzi", "Blok A No. 04", "Reguler", "Iuran Sampah November 2026", 11, 2026, "November 2026", 25000, "15 Nov 2026", StatusIuran.LUNAS, "05 Nov 2026", "QRIS Duitku"),
-            TagihanIuran("t3", "w3", "Siti Rahmawati", "Blok C No. 08", "Subsidi", "Iuran Sampah November 2026", 11, 2026, "November 2026", 15000, "15 Nov 2026", StatusIuran.LUNAS, "04 Nov 2026", "Tunai ke RT", "Bpk. Supriyadi"),
-            TagihanIuran("t4", "w4", "Hendra Gunawan", "Blok B No. 01", "Pengusaha", "Iuran Sampah November 2026", 11, 2026, "November 2026", 50000, "15 Nov 2026", StatusIuran.LUNAS, "02 Nov 2026", "Transfer Bank"),
-            TagihanIuran("t5", "w5", "Dedi Supardi", "Blok D No. 15", "Reguler", "Iuran Sampah November 2026", 11, 2026, "November 2026", 25000, "15 Nov 2026", StatusIuran.BELUM_DIBAYAR),
-            TagihanIuran("t6", "w6", "Nurhasanah", "Blok C No. 02", "Subsidi", "Iuran Sampah November 2026", 11, 2026, "November 2026", 15000, "15 Nov 2026", StatusIuran.LUNAS, "08 Nov 2026", "Tunai ke RT", "Bpk. Supriyadi"),
-            TagihanIuran("t7", "w7", "Rahmat Hidayat", "Blok A No. 09", "Reguler", "Iuran Sampah Oktober 2026", 10, 2026, "Oktober 2026", 25000, "15 Okt 2026", StatusIuran.LUNAS, "10 Okt 2026", "QRIS Duitku")
-        )
-    )
+    private val _tagihanList = MutableStateFlow<List<TagihanIuran>>(emptyList())
     val tagihanList: StateFlow<List<TagihanIuran>> = _tagihanList.asStateFlow()
+
+    fun getCurrentWarga(user: UserProfile, wargaList: List<Warga> = _wargaList.value): Warga? {
+        return wargaList.find { w ->
+            (!user.familyId.isNullOrBlank() && w.id == user.familyId) ||
+                (user.phoneNumber.isNotBlank() && w.noHp.replace(" ", "") == user.phoneNumber.replace(" ", "")) ||
+                (user.fullName.isNotBlank() && w.namaKepalaKeluarga.trim().equals(user.fullName.trim(), ignoreCase = true))
+        }
+    }
+
+    private fun resolveCategoryForWarga(warga: Warga): KategoriIuran? {
+        val targetName = when (warga.statusEkonomi) {
+            StatusEkonomi.PENGUSAHA -> "Pengusaha"
+            StatusEkonomi.SUBSIDI -> "Subsidi"
+            StatusEkonomi.REGULER -> "Reguler"
+        }
+        return _kategoriList.value.find { it.nama.contains(targetName, ignoreCase = true) }
+            ?: _kategoriList.value.firstOrNull()
+    }
+
+    private fun defaultNominalForWarga(warga: Warga): Long {
+        warga.customTarifNominal?.let { return it }
+        val custom = _customTarifMap[warga.id] ?: _customTarifMap[warga.namaKepalaKeluarga.trim().lowercase()]
+        if (custom != null) return custom.first
+        return resolveCategoryForWarga(warga)?.nominal ?: when (warga.statusEkonomi) {
+            StatusEkonomi.PENGUSAHA -> 50000L
+            StatusEkonomi.SUBSIDI -> 15000L
+            StatusEkonomi.REGULER -> 25000L
+        }
+    }
+
+    fun getTagihanAktifForWarga(
+        warga: Warga?,
+        user: UserProfile,
+        tagihanList: List<TagihanIuran> = _tagihanList.value
+    ): TagihanIuran {
+        val targetId = warga?.id ?: user.familyId
+        val targetName = (warga?.namaKepalaKeluarga ?: user.fullName).trim()
+        val myBills = tagihanList.filter { t ->
+            (!targetId.isNullOrBlank() && t.wargaId == targetId) ||
+                (targetName.isNotBlank() && t.namaWarga.trim().equals(targetName, ignoreCase = true))
+        }
+
+        val activeBill = myBills.find { it.status == StatusIuran.BELUM_DIBAYAR || it.status == StatusIuran.BELUM_LUNAS }
+            ?: myBills.firstOrNull()
+
+        if (activeBill != null) {
+            return if (warga?.customTarifNominal != null && activeBill.status != StatusIuran.LUNAS) {
+                activeBill.copy(nominal = warga.customTarifNominal)
+            } else {
+                activeBill
+            }
+        }
+
+        // Jika warga belum punya record di waste_bills, bentuk tagihan sesuai kategori/tarifnya di database
+        val effectiveWarga = warga ?: Warga(
+            id = targetId ?: user.id,
+            namaKepalaKeluarga = targetName.ifBlank { "Warga RT 06" },
+            blokRumah = user.address.removeSuffix(", RT 06 / RW 04"),
+            noHp = user.phoneNumber
+        )
+        val dueDay = _customDueDayMap[effectiveWarga.id] ?: 15
+        val isoDue = "2026-11-${dueDay.toString().padStart(2, '0')}"
+        return TagihanIuran(
+            id = "bill-${effectiveWarga.id}-11-2026",
+            wargaId = effectiveWarga.id,
+            namaWarga = effectiveWarga.namaKepalaKeluarga,
+            blokRumah = effectiveWarga.blokRumah,
+            kategoriNama = effectiveWarga.kategoriIuranNama,
+            judul = "Iuran Sampah November 2026",
+            periodeBulan = 11,
+            periodeTahun = 2026,
+            periodeNama = "November 2026",
+            nominal = defaultNominalForWarga(effectiveWarga),
+            batasWaktu = isoDue,
+            status = StatusIuran.BELUM_DIBAYAR
+        )
+    }
+
+    fun getRiwayatForWarga(
+        warga: Warga?,
+        user: UserProfile,
+        tagihanList: List<TagihanIuran> = _tagihanList.value
+    ): List<TagihanIuran> {
+        val targetId = warga?.id ?: user.familyId
+        val targetName = (warga?.namaKepalaKeluarga ?: user.fullName).trim()
+        return tagihanList.filter { t ->
+            t.status == StatusIuran.LUNAS && (
+                (!targetId.isNullOrBlank() && t.wargaId == targetId) ||
+                    (targetName.isNotBlank() && t.namaWarga.trim().equals(targetName, ignoreCase = true))
+                )
+        }
+    }
+
+    private suspend fun ensureCurrentBillForWargaInSupabase(warga: Warga) {
+        if (!warga.id.matches(Regex("^[0-9a-fA-F-]{36}$"))) return
+        val existing = _tagihanList.value.find {
+            it.wargaId == warga.id && it.periodeBulan == 11 && it.periodeTahun == 2026
+        }
+        if (existing != null) return
+
+        val cat = resolveCategoryForWarga(warga)
+        val nominal = defaultNominalForWarga(warga)
+        val dueDay = _customDueDayMap[warga.id] ?: 15
+        val isoDue = "2026-11-${dueDay.toString().padStart(2, '0')}"
+        try {
+            val dto = WasteBillDto(
+                familyId = warga.id,
+                categoryId = cat?.id,
+                periodMonth = 11,
+                periodYear = 2026,
+                amount = nominal.toDouble(),
+                dueDate = isoDue,
+                status = "BELUM_DIBAYAR"
+            )
+            val res = SupabaseClient.apiService.createWasteBill(dto)
+            if (res.isNotEmpty()) {
+                val created = res.first()
+                val newTagihan = TagihanIuran(
+                    id = created.id ?: UUID.randomUUID().toString(),
+                    wargaId = warga.id,
+                    namaWarga = warga.namaKepalaKeluarga,
+                    blokRumah = warga.blokRumah,
+                    kategoriNama = cat?.nama ?: warga.kategoriIuranNama,
+                    judul = "Iuran Sampah November 2026",
+                    periodeBulan = 11,
+                    periodeTahun = 2026,
+                    periodeNama = "November 2026",
+                    nominal = created.amount.toLong(),
+                    batasWaktu = created.dueDate,
+                    status = StatusIuran.BELUM_DIBAYAR
+                )
+                _tagihanList.value = listOf(newTagihan) + _tagihanList.value
+                Log.d(TAG, "Tagihan awal untuk ${warga.namaKepalaKeluarga} disimpan ke Supabase: ${newTagihan.id}")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "ensureCurrentBillForWargaInSupabase error (mungkin sudah ada): ${e.message}")
+        }
+    }
 
     private suspend fun fetchWasteBillsFromSupabase() {
         try {
@@ -624,40 +1006,46 @@ object AppRepository {
             val paymentsByBillId = runCatching {
                 SupabaseClient.apiService.getPayments().associateBy { it.billId }
             }.getOrDefault(emptyMap())
-            if (remote.isNotEmpty()) {
-                val mapped = remote.map { dto ->
-                    val warga = _wargaList.value.find { it.id == dto.familyId }
-                    val kategori = _kategoriList.value.find { it.id == dto.categoryId }
-                    val custom = _customTarifMap[dto.familyId]
-                        ?: _customTarifMap[warga?.namaKepalaKeluarga?.lowercase()?.trim()]
-                    val payment = dto.id?.let { paymentsByBillId[it] }
+            val mapped = remote.map { dto ->
+                val warga = _wargaList.value.find { it.id == dto.familyId }
+                val kategori = _kategoriList.value.find { it.id == dto.categoryId }
+                val custom = _customTarifMap[dto.familyId]
+                    ?: _customTarifMap[warga?.namaKepalaKeluarga?.lowercase()?.trim()]
+                val payment = dto.id?.let { paymentsByBillId[it] }
 
-                    TagihanIuran(
-                        id = dto.id ?: UUID.randomUUID().toString(),
-                        wargaId = dto.familyId ?: "",
-                        namaWarga = warga?.namaKepalaKeluarga ?: "Warga RT 06",
-                        blokRumah = warga?.blokRumah ?: "",
-                        kategoriNama = kategori?.nama ?: "Reguler",
-                        judul = "Iuran Sampah ${monthName(dto.periodMonth)} ${dto.periodYear}",
-                        periodeBulan = dto.periodMonth,
-                        periodeTahun = dto.periodYear,
-                        periodeNama = "${monthName(dto.periodMonth)} ${dto.periodYear}",
-                        nominal = custom?.first ?: dto.amount.toLong(),
-                        batasWaktu = dto.dueDate,
-                        status = when (dto.status) {
-                            "LUNAS" -> StatusIuran.LUNAS
-                            "MENUNGGU_KONFIRMASI" -> StatusIuran.MENUNGGU_KONFIRMASI
-                            "MENUNGGU_PEMBAYARAN" -> StatusIuran.MENUNGGU_PEMBAYARAN
-                            "GAGAL" -> StatusIuran.GAGAL
-                            else -> StatusIuran.BELUM_DIBAYAR
-                        },
-                        tanggalBayar = payment?.paymentDate?.take(10),
-                        metodeBayar = payment?.paymentMethod
-                    )
-                }
-                _tagihanList.value = mapped
-                Log.d(TAG, "Berhasil memuat ${mapped.size} tagihan dari Supabase")
+                TagihanIuran(
+                    id = dto.id ?: UUID.randomUUID().toString(),
+                    wargaId = dto.familyId ?: "",
+                    namaWarga = warga?.namaKepalaKeluarga ?: "Warga RT 06",
+                    blokRumah = warga?.blokRumah ?: "",
+                    kategoriNama = kategori?.nama ?: warga?.kategoriIuranNama ?: "Reguler",
+                    judul = "Iuran Sampah ${monthName(dto.periodMonth)} ${dto.periodYear}",
+                    periodeBulan = dto.periodMonth,
+                    periodeTahun = dto.periodYear,
+                    periodeNama = "${monthName(dto.periodMonth)} ${dto.periodYear}",
+                    nominal = custom?.first ?: dto.amount.toLong(),
+                    batasWaktu = dto.dueDate,
+                    status = when (dto.status) {
+                        "LUNAS" -> StatusIuran.LUNAS
+                        "MENUNGGU_KONFIRMASI" -> StatusIuran.MENUNGGU_KONFIRMASI
+                        "MENUNGGU_PEMBAYARAN" -> StatusIuran.MENUNGGU_PEMBAYARAN
+                        "GAGAL" -> StatusIuran.GAGAL
+                        else -> StatusIuran.BELUM_DIBAYAR
+                    },
+                    tanggalBayar = payment?.paymentDate?.take(10),
+                    metodeBayar = payment?.paymentMethod
+                )
             }
+            _tagihanList.value = mapped
+
+            // Sinkronkan statusIuran pada _wargaList sesuai tagihan terbarunya
+            if (_wargaList.value.isNotEmpty()) {
+                _wargaList.value = _wargaList.value.map { w ->
+                    val wBill = mapped.find { it.wargaId == w.id }
+                    if (wBill != null) w.copy(statusIuran = wBill.status) else w
+                }
+            }
+            Log.d(TAG, "Berhasil memuat ${mapped.size} tagihan dari Supabase")
         } catch (e: Exception) {
             Log.e(TAG, "Error fetchWasteBillsFromSupabase: ${e.message}")
         }
@@ -700,7 +1088,7 @@ object AppRepository {
     fun catatPembayaranTunai(tagihanId: String, petugas: String) {
         val target = _tagihanList.value.find { it.id == tagihanId } ?: return
         val prevStatus = target.status.name
-        val todayId = PeriodFilterHelper.formatDateId(java.time.LocalDate.now())
+        val todayId = PeriodFilterHelper.formatDateId(LocalDate.now())
         _tagihanList.value = _tagihanList.value.map {
             if (it.id == tagihanId) {
                 it.copy(
@@ -728,6 +1116,18 @@ object AppRepository {
                     "eq.$tagihanId",
                     mapOf("status" to "LUNAS")
                 )
+                if (target.wargaId.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
+                    val paymentDto = PaymentDto(
+                        billId = if (tagihanId.matches(Regex("^[0-9a-fA-F-]{36}$"))) tagihanId else null,
+                        familyId = target.wargaId,
+                        merchantOrderId = "TUNAI-${System.currentTimeMillis()}",
+                        amount = target.nominal.toDouble(),
+                        paymentMethod = "Tunai ke Bendahara ($petugas)",
+                        status = "LUNAS",
+                        paymentDate = LocalDate.now().toString()
+                    )
+                    SupabaseClient.apiService.createPayment(paymentDto)
+                }
                 Log.d(TAG, "Berhasil update status tagihan lunas di Supabase: $tagihanId")
             } catch (e: Exception) {
                 Log.e(TAG, "Gagal update status tagihan di Supabase: ${e.message}")
@@ -735,10 +1135,33 @@ object AppRepository {
         }
     }
 
-    fun updateStatusTagihan(tagihanId: String, newStatus: StatusIuran) {
-        val target = _tagihanList.value.find { it.id == tagihanId }
-        _tagihanList.value = _tagihanList.value.map {
-            if (it.id == tagihanId) it.copy(status = newStatus) else it
+    fun updateStatusTagihan(
+        tagihanId: String,
+        newStatus: StatusIuran,
+        fallbackTagihan: TagihanIuran? = null,
+        metodePembayaran: String = "QRIS (Sandbox Simulator)"
+    ) {
+        val target = _tagihanList.value.find { it.id == tagihanId } ?: fallbackTagihan
+        val todayIso = LocalDate.now().toString()
+        val existingInList = _tagihanList.value.any { it.id == tagihanId }
+
+        if (existingInList) {
+            _tagihanList.value = _tagihanList.value.map {
+                if (it.id == tagihanId) {
+                    it.copy(
+                        status = newStatus,
+                        tanggalBayar = if (newStatus == StatusIuran.LUNAS) todayIso else it.tanggalBayar,
+                        metodeBayar = if (newStatus == StatusIuran.LUNAS) metodePembayaran else it.metodeBayar
+                    )
+                } else it
+            }
+        } else if (target != null) {
+            val updatedNew = target.copy(
+                status = newStatus,
+                tanggalBayar = if (newStatus == StatusIuran.LUNAS) todayIso else target.tanggalBayar,
+                metodeBayar = if (newStatus == StatusIuran.LUNAS) metodePembayaran else target.metodeBayar
+            )
+            _tagihanList.value = listOf(updatedNew) + _tagihanList.value
         }
 
         repositoryScope.launch {
@@ -754,27 +1177,32 @@ object AppRepository {
                 val isUuid = tagihanId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
                 var realBillId = tagihanId
 
-                if (!isUuid || _tagihanList.value.none { it.id == tagihanId && isUuid }) {
-                    // Cari ID keluarga real di Supabase (dari _wargaList)
-                    val family = _wargaList.value.find { it.id == target?.wargaId || it.noHp == _currentUser.value.phoneNumber }
-                        ?: _wargaList.value.firstOrNull()
-                    val cat = _kategoriList.value.firstOrNull()
+                if (!isUuid) {
+                    // Cari keluarga yang benar sesuai target tagihan atau user yang sedang login
+                    val family = _wargaList.value.find {
+                        (target?.wargaId?.isNotBlank() == true && it.id == target.wargaId) ||
+                            (!_currentUser.value.familyId.isNullOrBlank() && it.id == _currentUser.value.familyId) ||
+                            (_currentUser.value.phoneNumber.isNotBlank() && it.noHp == _currentUser.value.phoneNumber)
+                    } ?: _wargaList.value.firstOrNull()
+                    val cat = family?.let { resolveCategoryForWarga(it) } ?: _kategoriList.value.firstOrNull()
 
                     if (family != null && cat != null) {
+                        val rawDue = target?.batasWaktu ?: "2026-11-15"
+                        val isoDue = if (rawDue.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) rawDue else "2026-11-15"
                         val billDto = WasteBillDto(
                             familyId = family.id,
                             categoryId = cat.id,
                             periodMonth = target?.periodeBulan ?: 11,
                             periodYear = target?.periodeTahun ?: 2026,
-                            amount = target?.nominal?.toDouble() ?: 25000.0,
-                            dueDate = target?.batasWaktu ?: "2026-11-15",
+                            amount = target?.nominal?.toDouble() ?: defaultNominalForWarga(family).toDouble(),
+                            dueDate = isoDue,
                             status = statusString
                         )
                         val insertedBill = SupabaseClient.apiService.createWasteBill(billDto)
                         if (insertedBill.isNotEmpty()) {
                             realBillId = insertedBill.first().id ?: UUID.randomUUID().toString()
                             _tagihanList.value = _tagihanList.value.map {
-                                if (it.id == tagihanId) it.copy(id = realBillId) else it
+                                if (it.id == tagihanId) it.copy(id = realBillId, wargaId = family.id) else it
                             }
                             Log.d(TAG, "Berhasil insert tagihan baru ke Supabase: $realBillId")
                         }
@@ -789,16 +1217,19 @@ object AppRepository {
 
                 // Jika status LUNAS, catat juga ke tabel payments di Supabase
                 if (newStatus == StatusIuran.LUNAS && target != null) {
-                    val family = _wargaList.value.find { it.id == target.wargaId || it.noHp == _currentUser.value.phoneNumber }
-                        ?: _wargaList.value.firstOrNull()
+                    val family = _wargaList.value.find {
+                        (target.wargaId.isNotBlank() && it.id == target.wargaId) ||
+                            (!_currentUser.value.familyId.isNullOrBlank() && it.id == _currentUser.value.familyId) ||
+                            (_currentUser.value.phoneNumber.isNotBlank() && it.noHp == _currentUser.value.phoneNumber)
+                    } ?: _wargaList.value.firstOrNull()
                     val paymentDto = PaymentDto(
                         billId = if (realBillId.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))) realBillId else null,
                         familyId = family?.id,
                         merchantOrderId = "QRIS-SANDBOX-${System.currentTimeMillis()}",
                         amount = target.nominal.toDouble(),
-                        paymentMethod = "QRIS (Sandbox Simulator)",
+                        paymentMethod = metodePembayaran,
                         status = "LUNAS",
-                        paymentDate = "2026-11-11"
+                        paymentDate = todayIso
                     )
                     SupabaseClient.apiService.createPayment(paymentDto)
                     Log.d(TAG, "Berhasil simpan payment ke Supabase: ${paymentDto.merchantOrderId}")
@@ -973,22 +1404,71 @@ object AppRepository {
     private suspend fun fetchAnnouncementsFromSupabase() {
         try {
             val remote = SupabaseClient.apiService.getAnnouncements()
-            if (remote.isNotEmpty()) {
-                _pengumumanList.value = remote.map { dto ->
-                    Pengumuman(
-                        id = dto.id ?: UUID.randomUUID().toString(),
-                        judul = dto.title,
-                        isi = dto.content,
-                        tanggal = dto.eventDate ?: "15 Nov 2026",
-                        waktu = dto.eventTime ?: "08.00 WIB",
-                        lokasi = dto.location ?: "Balai Warga RT 06",
-                        penulis = "Ketua RT 06",
-                        penting = dto.isImportant,
-                        isPublished = dto.isPublished
-                    )
+            val normalAnnouncements = mutableListOf<Pengumuman>()
+
+            for (dto in remote) {
+                when {
+                    dto.title.startsWith(ACC_MARKER_PREFIX) -> {
+                        runCatching {
+                            val rec = gson.fromJson(dto.content, StoredAccountRecord::class.java)
+                            if (rec != null && rec.email.isNotBlank()) {
+                                val emailKey = rec.email.trim().lowercase()
+                                dto.id?.let { remoteAccountAnnouncementIds[emailKey] = it }
+                                val parsedRole = try { UserRole.valueOf(rec.role) } catch (_: Exception) { UserRole.WARGA }
+                                mergeAccountLocally(
+                                    UserAccount(
+                                        id = rec.id,
+                                        email = emailKey,
+                                        phoneNumber = rec.phoneNumber,
+                                        password = rec.password,
+                                        fullName = rec.fullName,
+                                        role = parsedRole,
+                                        familyId = rec.familyId,
+                                        blokRumah = rec.blokRumah
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    dto.title.startsWith(TARIF_MARKER_PREFIX) -> {
+                        runCatching {
+                            val rec = gson.fromJson(dto.content, StoredCustomTarifRecord::class.java)
+                            if (rec != null && rec.familyId.isNotBlank()) {
+                                dto.id?.let { remoteTarifAnnouncementIds[rec.familyId] = it }
+                                _customDueDayMap[rec.familyId] = rec.dueDay
+                                if (rec.nominal != null) {
+                                    _customTarifMap[rec.familyId] = Pair(rec.nominal, rec.catatan)
+                                    if (rec.familyName.isNotBlank()) {
+                                        _customTarifMap[rec.familyName.lowercase().trim()] = Pair(rec.nominal, rec.catatan)
+                                    }
+                                } else {
+                                    _customTarifMap.remove(rec.familyId)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        normalAnnouncements.add(
+                            Pengumuman(
+                                id = dto.id ?: UUID.randomUUID().toString(),
+                                judul = dto.title,
+                                isi = dto.content,
+                                tanggal = dto.eventDate ?: "15 Nov 2026",
+                                waktu = dto.eventTime ?: "08.00 WIB",
+                                lokasi = dto.location ?: "Balai Warga RT 06",
+                                penulis = "Ketua RT 06",
+                                penting = dto.isImportant,
+                                isPublished = dto.isPublished
+                            )
+                        )
+                    }
                 }
-                Log.d(TAG, "Berhasil memuat ${remote.size} pengumuman dari Supabase")
             }
+
+            if (normalAnnouncements.isNotEmpty()) {
+                _pengumumanList.value = normalAnnouncements
+            }
+            Log.d(TAG, "Berhasil memuat ${normalAnnouncements.size} pengumuman & ${remoteAccountAnnouncementIds.size} akun dari Supabase")
         } catch (e: Exception) {
             Log.e(TAG, "Error fetchAnnouncementsFromSupabase: ${e.message}")
         }
@@ -1264,9 +1744,13 @@ object AppRepository {
     fun setCustomTarifWarga(wargaId: String, customNominal: Long?, catatan: String?, tanggalJatuhTempo: Int = 15) {
         val targetWarga = _wargaList.value.find { it.id == wargaId }
         val targetNama = targetWarga?.namaKepalaKeluarga
-        val targetNominal = customNominal ?: 25000L
-        val jatuhTempoStr = "$tanggalJatuhTempo Nov 2026"
+        val effectiveNominal = customNominal ?: targetWarga?.let {
+            resolveCategoryForWarga(it)?.nominal ?: 25000L
+        } ?: 25000L
+        val safeDueDay = tanggalJatuhTempo.coerceIn(1, 28)
+        val isoDueDate = "2026-11-${safeDueDay.toString().padStart(2, '0')}"
 
+        _customDueDayMap[wargaId] = safeDueDay
         if (customNominal != null) {
             _customTarifMap[wargaId] = Pair(customNominal, catatan)
             if (!targetNama.isNullOrBlank()) {
@@ -1291,34 +1775,86 @@ object AppRepository {
         _tagihanList.value = _tagihanList.value.map {
             if (it.wargaId == wargaId || (targetNama != null && it.namaWarga.equals(targetNama, ignoreCase = true))) {
                 it.copy(
-                    nominal = targetNominal,
-                    batasWaktu = jatuhTempoStr
+                    nominal = effectiveNominal,
+                    batasWaktu = isoDueDate
                 )
             } else it
         }
 
-        addActivityLog("Atur Tarif Khusus", "Menetapkan tarif khusus Rp${String.format("%,d", targetNominal)} (Jatuh tempo tgl $tanggalJatuhTempo) untuk warga ${targetNama ?: wargaId}")
+        addActivityLog("Atur Tarif Khusus", "Menetapkan tarif Rp${String.format("%,d", effectiveNominal)} (Jatuh tempo tgl $safeDueDay) untuk warga ${targetNama ?: wargaId}")
 
         repositoryScope.launch {
             try {
-                val updates = mutableMapOf<String, Any?>()
-                if (customNominal != null) {
-                    updates["custom_tarif_nominal"] = customNominal
-                    updates["catatan_tarif"] = catatan ?: ""
+                // 1. Simpan metadata tarif khusus ke tabel terbuka Supabase (bertahan lintas device & restart)
+                val tarifPayload = gson.toJson(
+                    StoredCustomTarifRecord(
+                        familyId = wargaId,
+                        familyName = targetNama ?: "",
+                        nominal = customNominal,
+                        catatan = catatan,
+                        dueDay = safeDueDay
+                    )
+                )
+                val existingTarifRow = remoteTarifAnnouncementIds[wargaId]
+                if (!existingTarifRow.isNullOrBlank()) {
+                    SupabaseClient.apiService.updateAnnouncement("eq.$existingTarifRow", mapOf("content" to tarifPayload))
                 } else {
-                    updates["custom_tarif_nominal"] = null
-                    updates["catatan_tarif"] = null
+                    val res = SupabaseClient.apiService.createAnnouncement(
+                        AnnouncementDto(
+                            title = "$TARIF_MARKER_PREFIX$wargaId",
+                            content = tarifPayload,
+                            isImportant = false,
+                            isPublished = false
+                        )
+                    )
+                    res.firstOrNull()?.id?.let { remoteTarifAnnouncementIds[wargaId] = it }
                 }
-                SupabaseClient.apiService.updateFamily("eq.$wargaId", updates)
-                Log.d(TAG, "Berhasil simpan tarif khusus warga ke Supabase: $wargaId")
 
-                // Update juga semua tagihan warga ini di Supabase agar nominalnya sesuai tarif khusus
+                // 2. Update atau buat tagihan warga di waste_bills Supabase dengan nominal & due_date terbaru
                 val bills = _tagihanList.value.filter { it.wargaId == wargaId || (targetNama != null && it.namaWarga.equals(targetNama, ignoreCase = true)) }
-                for (b in bills) {
-                    if (b.id.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
-                        SupabaseClient.apiService.updateWasteBill("eq.${b.id}", mapOf("amount" to targetNominal.toDouble()))
+                val uuidBills = bills.filter { it.id.matches(Regex("^[0-9a-fA-F-]{36}$")) }
+                if (uuidBills.isNotEmpty()) {
+                    for (b in uuidBills) {
+                        SupabaseClient.apiService.updateWasteBill(
+                            "eq.${b.id}",
+                            mapOf(
+                                "amount" to effectiveNominal.toDouble(),
+                                "due_date" to isoDueDate
+                            )
+                        )
+                    }
+                } else if (wargaId.matches(Regex("^[0-9a-fA-F-]{36}$")) && targetWarga != null) {
+                    val cat = resolveCategoryForWarga(targetWarga)
+                    val inserted = SupabaseClient.apiService.createWasteBill(
+                        WasteBillDto(
+                            familyId = wargaId,
+                            categoryId = cat?.id,
+                            periodMonth = 11,
+                            periodYear = 2026,
+                            amount = effectiveNominal.toDouble(),
+                            dueDate = isoDueDate,
+                            status = "BELUM_DIBAYAR"
+                        )
+                    )
+                    inserted.firstOrNull()?.let { created ->
+                        val newTagihan = TagihanIuran(
+                            id = created.id ?: UUID.randomUUID().toString(),
+                            wargaId = wargaId,
+                            namaWarga = targetWarga.namaKepalaKeluarga,
+                            blokRumah = targetWarga.blokRumah,
+                            kategoriNama = cat?.nama ?: targetWarga.kategoriIuranNama,
+                            judul = "Iuran Sampah November 2026",
+                            periodeBulan = 11,
+                            periodeTahun = 2026,
+                            periodeNama = "November 2026",
+                            nominal = effectiveNominal,
+                            batasWaktu = isoDueDate,
+                            status = StatusIuran.BELUM_DIBAYAR
+                        )
+                        _tagihanList.value = listOf(newTagihan) + _tagihanList.value
                     }
                 }
+                Log.d(TAG, "Berhasil simpan tarif khusus & tagihan ke Supabase: $wargaId -> Rp$effectiveNominal ($isoDueDate)")
             } catch (e: Exception) {
                 Log.e(TAG, "Gagal simpan tarif khusus ke Supabase: ${e.message}")
             }

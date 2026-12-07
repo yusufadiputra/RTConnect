@@ -55,6 +55,10 @@ fun RTConnectApp() {
     val showWargaBottomBar = currentRoute in wargaBottomRoutes
     val showAdminBottomBar = currentRoute in adminBottomRoutes
     val isAdminRoute = currentRoute.startsWith("admin_")
+    val isDarkHeaderScreen = currentRoute == Screen.Splash.route ||
+        currentRoute == Screen.Login.route ||
+        currentRoute == Screen.LoginWarga.route ||
+        currentRoute == Screen.LoginAdmin.route
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
@@ -66,7 +70,7 @@ fun RTConnectApp() {
         }
     }
 
-    RTConnectTheme {
+    RTConnectTheme(darkStatusBarIcons = !isDarkHeaderScreen) {
         CompositionLocalProvider(
             LocalAdminMenuAction provides {
                 coroutineScope.launch {
@@ -93,7 +97,7 @@ fun RTConnectApp() {
                             },
                             onLogout = {
                                 coroutineScope.launch { drawerState.close() }
-                                AppRepository.switchUserRole(UserRole.WARGA)
+                                AppRepository.logout()
                                 navController.navigate(Screen.Login.route) {
                                     popUpTo(0) { inclusive = true }
                                 }
@@ -175,13 +179,11 @@ fun RTConnectApp() {
                             composable(Screen.Login.route) {
                                 LoginScreen(
                                     onLoginAsWarga = {
-                                        AppRepository.switchUserRole(UserRole.WARGA)
                                         navController.navigate(Screen.Beranda.route) {
                                             popUpTo(Screen.Login.route) { inclusive = true }
                                         }
                                     },
                                     onLoginAsAdmin = {
-                                        AppRepository.switchUserRole(UserRole.ADMIN)
                                         navController.navigate(Screen.AdminDashboard.route) {
                                             popUpTo(Screen.Login.route) { inclusive = true }
                                         }
@@ -194,13 +196,11 @@ fun RTConnectApp() {
                                 LoginScreen(
                                     initialRole = LoginRole.WARGA,
                                     onLoginAsWarga = {
-                                        AppRepository.switchUserRole(UserRole.WARGA)
                                         navController.navigate(Screen.Beranda.route) {
                                             popUpTo(Screen.LoginWarga.route) { inclusive = true }
                                         }
                                     },
                                     onLoginAsAdmin = {
-                                        AppRepository.switchUserRole(UserRole.ADMIN)
                                         navController.navigate(Screen.AdminDashboard.route) {
                                             popUpTo(Screen.LoginWarga.route) { inclusive = true }
                                         }
@@ -212,13 +212,11 @@ fun RTConnectApp() {
                                 LoginScreen(
                                     initialRole = LoginRole.ADMIN,
                                     onLoginAsWarga = {
-                                        AppRepository.switchUserRole(UserRole.WARGA)
                                         navController.navigate(Screen.Beranda.route) {
                                             popUpTo(Screen.LoginAdmin.route) { inclusive = true }
                                         }
                                     },
                                     onLoginAsAdmin = {
-                                        AppRepository.switchUserRole(UserRole.ADMIN)
                                         navController.navigate(Screen.AdminDashboard.route) {
                                             popUpTo(Screen.LoginAdmin.route) { inclusive = true }
                                         }
@@ -288,6 +286,7 @@ fun RTConnectApp() {
                             composable(Screen.AdminProfil.route) {
                                 AdminProfileScreen(
                                     onLogout = {
+                                        AppRepository.logout()
                                         navController.navigate(Screen.Login.route) {
                                             popUpTo(0) { inclusive = true }
                                         }
@@ -330,6 +329,7 @@ fun RTConnectApp() {
                     composable(Screen.Profil.route) {
                         ProfilKeluargaScreen(
                             onLogout = {
+                                AppRepository.logout()
                                 navController.navigate(Screen.Login.route) {
                                     popUpTo(0) { inclusive = true }
                                 }

@@ -252,10 +252,7 @@ fun DataWargaScreen(
             onDismiss = { showFormDialog = false },
             onSave = { warga, email, pass ->
                 if (editingWarga == null) {
-                    AppRepository.addWarga(warga)
-                    if (!email.isNullOrBlank() && !pass.isNullOrBlank()) {
-                        AppRepository.registerWargaAccount(warga, email, pass)
-                    }
+                    AppRepository.addWargaWithAccount(warga, email, pass)
                 } else {
                     AppRepository.updateWarga(warga)
                 }

@@ -62,39 +62,12 @@ fun BerandaScreen(
 ) {
     val currentUser by AppRepository.currentUser.collectAsState()
     val wargaList by AppRepository.wargaList.collectAsState()
-    val currentWarga = wargaList.find {
-        (currentUser.familyId != null && it.id == currentUser.familyId) ||
-        (currentUser.phoneNumber.isNotBlank() && it.noHp.replace(" ", "") == currentUser.phoneNumber.replace(" ", "")) ||
-        it.namaLengkap.equals(currentUser.fullName, ignoreCase = true)
-    }
-    val user = currentWarga ?: Warga(
-        id = currentUser.familyId ?: currentUser.id,
-        noKk = "-",
-        namaKepalaKeluarga = currentUser.fullName,
-        blokRumah = currentUser.address.substringBefore(", RT").ifBlank { "RT 06 / RW 01" },
-        noHp = currentUser.phoneNumber,
-        jumlahAnggota = 1
-    )
+    val currentWarga = AppRepository.getCurrentWarga(currentUser, wargaList)
     val tagihanList by AppRepository.tagihanList.collectAsState()
-    val myTagihanList = tagihanList.filter { t ->
-        (currentWarga != null && t.wargaId == currentWarga.id) ||
-        (currentUser.familyId != null && t.wargaId == currentUser.familyId) ||
-        t.namaWarga.equals(currentUser.fullName, ignoreCase = true)
-    }
-    val rawTagihan = myTagihanList.find { it.status == StatusIuran.BELUM_DIBAYAR }
-        ?: myTagihanList.firstOrNull()
-        ?: TagihanIuran(
-            wargaId = user.id,
-            namaWarga = user.namaKepalaKeluarga,
-            blokRumah = user.blokRumah,
-            kategoriNama = user.kategoriIuranNama,
-            judul = "Iuran Sampah Bulan Ini",
-            nominal = user.customTarifNominal ?: 25000L,
-            batasWaktu = "Akhir Bulan",
-            status = StatusIuran.BELUM_DIBAYAR
-        )
-    val tagihan = if (currentWarga?.customTarifNominal != null) rawTagihan.copy(nominal = currentWarga.customTarifNominal) else rawTagihan
+    val tagihan = AppRepository.getTagihanAktifForWarga(currentWarga, currentUser, tagihanList)
     val pengumumanList by AppRepository.pengumumanList.collectAsState()
+    val displayNama = (currentWarga?.namaKepalaKeluarga ?: currentUser.fullName).ifBlank { "Warga RT 06" }
+    val displayBlok = (currentWarga?.blokRumah ?: currentUser.address.substringBefore(", RT")).ifBlank { "RT 06" }
     val context = LocalContext.current
     val isLoading by AppRepository.isLoading.collectAsState()
     var showKuitansiDialog by remember { mutableStateOf(false) }
@@ -140,7 +113,7 @@ fun BerandaScreen(
 
             // Greeting Section
             Text(
-                text = "Selamat pagi, Pak ${user.namaKepalaKeluarga.split(" ").first()}",
+                text = "Selamat pagi, Pak ${displayNama.split(" ").firstOrNull() ?: displayNama}",
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
                     color = RTText,
@@ -148,7 +121,7 @@ fun BerandaScreen(
                 )
             )
             Text(
-                text = "Keluarga ${user.namaKepalaKeluarga} • ${user.blokRumah}",
+                text = "Keluarga $displayNama • $displayBlok",
                 style = MaterialTheme.typography.bodyMedium.copy(
                     color = RTMuted,
                     fontSize = 13.sp

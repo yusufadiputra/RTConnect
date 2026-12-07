@@ -33,6 +33,7 @@ import com.example.rtconnect.R
 import com.example.rtconnect.data.model.UserRole
 import com.example.rtconnect.data.repository.AppRepository
 import com.example.rtconnect.ui.theme.*
+import kotlinx.coroutines.launch
 
 enum class LoginRole {
     ADMIN, WARGA
@@ -55,6 +56,8 @@ fun LoginScreen(
     var showGantiPasswordDialog by remember { mutableStateOf(false) }
     var successNotification by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isLoggingIn by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     fun executeLogin() {
         if (identifier.isBlank() || password.isBlank()) {
@@ -63,16 +66,20 @@ fun LoginScreen(
         }
         errorMessage = null
 
-        val result = AppRepository.login(identifier, password)
-        if (result.isSuccess) {
-            val user = result.getOrNull()!!
-            if (user.role == com.example.rtconnect.data.model.UserRole.ADMIN) {
-                onLoginAsAdmin()
+        coroutineScope.launch {
+            isLoggingIn = true
+            val result = AppRepository.loginAsync(identifier, password)
+            isLoggingIn = false
+            if (result.isSuccess) {
+                val user = result.getOrNull()!!
+                if (user.role == com.example.rtconnect.data.model.UserRole.ADMIN) {
+                    onLoginAsAdmin()
+                } else {
+                    onLoginAsWarga()
+                }
             } else {
-                onLoginAsWarga()
+                errorMessage = result.exceptionOrNull()?.message ?: "Kombinasi akun atau kata sandi salah."
             }
-        } else {
-            errorMessage = result.exceptionOrNull()?.message ?: "Kombinasi akun atau kata sandi salah."
         }
     }
 
@@ -101,7 +108,8 @@ fun LoginScreen(
                             )
                         )
                     )
-                    .padding(top = 28.dp, bottom = 24.dp, start = 24.dp, end = 24.dp)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp, bottom = 24.dp, start = 24.dp, end = 24.dp)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Badge RT 06 & Ikon Lingkungan
@@ -433,6 +441,7 @@ fun LoginScreen(
                     // Tombol Masuk Utama
                     Button(
                         onClick = { executeLogin() },
+                        enabled = !isLoggingIn,
                         shape = RoundedCornerShape(14.dp),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RTTeal),
@@ -444,21 +453,38 @@ fun LoginScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Text(
-                                text = "Masuk",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Bold,
+                            if (isLoggingIn) {
+                                CircularProgressIndicator(
                                     color = RTWhite,
-                                    fontSize = 15.sp
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.Outlined.ArrowForward,
-                                contentDescription = null,
-                                tint = RTWhite,
-                                modifier = Modifier.size(18.dp)
-                            )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Memeriksa akun...",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = RTWhite,
+                                        fontSize = 15.sp
+                                    )
+                                )
+                            } else {
+                                Text(
+                                    text = "Masuk",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = RTWhite,
+                                        fontSize = 15.sp
+                                    )
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowForward,
+                                    contentDescription = null,
+                                    tint = RTWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

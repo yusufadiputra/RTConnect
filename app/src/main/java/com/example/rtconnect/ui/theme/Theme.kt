@@ -37,6 +37,7 @@ private val RTColorScheme = lightColorScheme(
 
 @Composable
 fun RTConnectTheme(
+    darkStatusBarIcons: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val colorScheme = RTColorScheme
@@ -45,8 +46,7 @@ fun RTConnectTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window
             if (window != null) {
-                window.statusBarColor = RTCanvas.toArgb()
-                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = true
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = darkStatusBarIcons
             }
         }
     }

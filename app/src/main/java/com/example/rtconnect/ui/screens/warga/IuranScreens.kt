@@ -59,30 +59,9 @@ fun BayarIuranScreen(
     val context = LocalContext.current
     val currentUser by AppRepository.currentUser.collectAsState()
     val wargaList by AppRepository.wargaList.collectAsState()
-    val currentWarga = wargaList.find {
-        (currentUser.familyId != null && it.id == currentUser.familyId) ||
-        (currentUser.phoneNumber.isNotBlank() && it.noHp.replace(" ", "") == currentUser.phoneNumber.replace(" ", "")) ||
-        it.namaLengkap.equals(currentUser.fullName, ignoreCase = true)
-    }
+    val currentWarga = AppRepository.getCurrentWarga(currentUser, wargaList)
     val tagihanList by AppRepository.tagihanList.collectAsState()
-    val myTagihanList = tagihanList.filter { t ->
-        (currentWarga != null && t.wargaId == currentWarga.id) ||
-        (currentUser.familyId != null && t.wargaId == currentUser.familyId) ||
-        t.namaWarga.equals(currentUser.fullName, ignoreCase = true)
-    }
-    val rawTagihan = myTagihanList.find { it.status == StatusIuran.BELUM_DIBAYAR }
-        ?: myTagihanList.firstOrNull()
-        ?: TagihanIuran(
-            wargaId = currentWarga?.id ?: currentUser.familyId ?: currentUser.id,
-            namaWarga = currentWarga?.namaKepalaKeluarga ?: currentUser.fullName,
-            blokRumah = currentWarga?.blokRumah ?: currentUser.address.substringBefore(", RT").ifBlank { "RT 06 / RW 01" },
-            kategoriNama = currentWarga?.kategoriIuranNama ?: "Reguler",
-            judul = "Iuran Sampah Bulan Ini",
-            nominal = currentWarga?.customTarifNominal ?: 25000L,
-            batasWaktu = "Akhir Bulan",
-            status = StatusIuran.BELUM_DIBAYAR
-        )
-    val tagihan = if (currentWarga?.customTarifNominal != null) rawTagihan.copy(nominal = currentWarga.customTarifNominal) else rawTagihan
+    val tagihan = AppRepository.getTagihanAktifForWarga(currentWarga, currentUser, tagihanList)
 
     var selectedMethod by remember { mutableStateOf("qris") }
     var fotoBuktiUri by remember { mutableStateOf<Uri?>(null) }
@@ -294,7 +273,12 @@ fun BayarIuranScreen(
                                 }
                             }
                         } else {
-                            AppRepository.updateStatusTagihan(tagihan.id, StatusIuran.LUNAS)
+                            AppRepository.updateStatusTagihan(
+                                tagihanId = tagihan.id,
+                                newStatus = StatusIuran.LUNAS,
+                                fallbackTagihan = tagihan,
+                                metodePembayaran = "Tunai ke Pengurus RT"
+                            )
                             NotificationHelper.showPaymentNotification(
                                 context,
                                 title = "Bukti Pembayaran Diterima!",
@@ -474,7 +458,12 @@ fun BayarIuranScreen(
                     Button(
                         onClick = {
                             showQrisSandboxDialog = false
-                            AppRepository.updateStatusTagihan(tagihan.id, StatusIuran.LUNAS)
+                            AppRepository.updateStatusTagihan(
+                                tagihanId = tagihan.id,
+                                newStatus = StatusIuran.LUNAS,
+                                fallbackTagihan = tagihan,
+                                metodePembayaran = "QRIS Duitku"
+                            )
                             NotificationHelper.showPaymentNotification(
                                 context,
                                 title = "Pembayaran QRIS Berhasil!",
@@ -812,10 +801,12 @@ fun PembayaranBerhasilScreen(
     onDoneClick: () -> Unit
 ) {
     var showKuitansi by remember { mutableStateOf(false) }
-    val latestPaid = remember {
-        AppRepository.tagihanList.value.firstOrNull { it.status == StatusIuran.LUNAS }
-            ?: MockData.currentTagihan.copy(status = StatusIuran.LUNAS)
-    }
+    val currentUser by AppRepository.currentUser.collectAsState()
+    val wargaList by AppRepository.wargaList.collectAsState()
+    val tagihanList by AppRepository.tagihanList.collectAsState()
+    val currentWarga = AppRepository.getCurrentWarga(currentUser, wargaList)
+    val latestPaid = AppRepository.getRiwayatForWarga(currentWarga, currentUser, tagihanList).firstOrNull()
+        ?: AppRepository.getTagihanAktifForWarga(currentWarga, currentUser, tagihanList).copy(status = StatusIuran.LUNAS)
 
     if (showKuitansi) {
         KuitansiPembayaranDialog(tagihan = latestPaid, onDismiss = { showKuitansi = false })
@@ -825,6 +816,7 @@ fun PembayaranBerhasilScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(paddingValues)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -859,7 +851,7 @@ fun PembayaranBerhasilScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Iuran Sampah RT 06 bulan November 2026 sebesar Rp20.000 telah lunas tercatat di sistem RT CONNECT.",
+                text = "Iuran Sampah RT 06 bulan ${latestPaid.periodeNama} sebesar Rp${String.format("%,d", latestPaid.nominal).replace(',', '.')} telah lunas tercatat di sistem RT CONNECT.",
                 style = MaterialTheme.typography.bodyMedium.copy(
                     color = RTMuted,
                     fontSize = 14.sp
@@ -901,19 +893,9 @@ fun RiwayatIuranScreen(
 ) {
     val currentUser by AppRepository.currentUser.collectAsState()
     val wargaList by AppRepository.wargaList.collectAsState()
-    val currentWarga = wargaList.find {
-        (currentUser.familyId != null && it.id == currentUser.familyId) ||
-        (currentUser.phoneNumber.isNotBlank() && it.noHp.replace(" ", "") == currentUser.phoneNumber.replace(" ", "")) ||
-        it.namaLengkap.equals(currentUser.fullName, ignoreCase = true)
-    }
+    val currentWarga = AppRepository.getCurrentWarga(currentUser, wargaList)
     val tagihanList by AppRepository.tagihanList.collectAsState()
-    val riwayat = tagihanList.filter { item ->
-        item.status == StatusIuran.LUNAS && (
-            (currentWarga != null && item.wargaId == currentWarga.id) ||
-            (currentUser.familyId != null && item.wargaId == currentUser.familyId) ||
-            item.namaWarga.equals(currentUser.fullName, ignoreCase = true)
-        )
-    }
+    val riwayat = AppRepository.getRiwayatForWarga(currentWarga, currentUser, tagihanList)
     var selectedKuitansi by remember { mutableStateOf<TagihanIuran?>(null) }
 
     if (selectedKuitansi != null) {
@@ -1147,6 +1129,7 @@ fun KuitansiPembayaranDialog(
 
                 // Rincian
                 KuitansiRow("No. Referensi", refNumber)
+                KuitansiRow("Nama Warga", tagihan.namaWarga)
                 KuitansiRow("Jenis Iuran", tagihan.judul)
                 KuitansiRow("Periode", tagihan.periode)
                 KuitansiRow("Metode Bayar", tagihan.metodeBayar ?: "QRIS / Transfer")
