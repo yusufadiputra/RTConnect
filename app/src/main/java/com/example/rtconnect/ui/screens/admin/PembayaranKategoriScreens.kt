@@ -3,6 +3,8 @@ package com.example.rtconnect.ui.screens.admin
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -45,6 +47,8 @@ fun PembayaranSampahScreen(
     var selectedStatus by remember { mutableStateOf<StatusIuran?>(null) }
     var recordingTagihan by remember { mutableStateOf<TagihanIuran?>(null) }
     var viewingTagihan by remember { mutableStateOf<TagihanIuran?>(null) }
+    var showTableView by remember { mutableStateOf(true) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     // Summary
     val totalTagihan = tagihanList.size
@@ -94,6 +98,27 @@ fun PembayaranSampahScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = "Belum Terbayar", style = MaterialTheme.typography.bodySmall.copy(color = RTMint, fontSize = 11.sp))
                             Text(text = "Rp${String.format("%,d", totalBelumLunas).replace(',', '.')}", style = MaterialTheme.typography.titleMedium.copy(color = RTWarning, fontWeight = FontWeight.Bold))
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { com.example.rtconnect.util.PdfExportHelper.exportSaldoIuranPdf(context, filteredList) },
+                            colors = ButtonDefaults.buttonColors(containerColor = RTTeal, contentColor = RTWhite),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(imageVector = Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Generate PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { showTableView = !showTableView },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RTWhite),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, RTMint.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(text = if (showTableView) "Mode Kartu" else "Mode Tabel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -151,12 +176,19 @@ fun PembayaranSampahScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Transaction Cards List
+            // Transaction Cards List or Table View
             if (filteredList.isEmpty()) {
                 EmptyStateView(
                     title = "Tidak Ada Tagihan",
                     message = "Tidak ada transaksi pembayaran yang sesuai dengan kriteria filter.",
                     icon = Icons.Outlined.ReceiptLong
+                )
+            } else if (showTableView) {
+                SaldoIuranTable(
+                    list = filteredList,
+                    onRowClick = { item ->
+                        if (item.status == StatusIuran.LUNAS) viewingTagihan = item else recordingTagihan = item
+                    }
                 )
             } else {
                 LazyColumn(
@@ -918,6 +950,72 @@ fun KategoriFormDialog(
                     ) {
                         Text("Simpan", fontWeight = FontWeight.Bold, color = RTWhite)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SaldoIuranTable(
+    list: List<TagihanIuran>,
+    onRowClick: (TagihanIuran) -> Unit
+) {
+    val hScroll = rememberScrollState()
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, RTBorder, RoundedCornerShape(14.dp)),
+        colors = CardDefaults.cardColors(containerColor = RTWhite)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(hScroll)
+        ) {
+            // Table Header
+            Row(
+                modifier = Modifier
+                    .background(RTNavy)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("No", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(30.dp))
+                Text("Nama Warga", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(140.dp))
+                Text("Kategori", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(85.dp))
+                Text("Periode", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(95.dp))
+                Text("Nominal", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(85.dp))
+                Text("Status", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(80.dp))
+                Text("Tanggal", color = RTWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(90.dp))
+            }
+            LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                items(list.size) { index ->
+                    val item = list[index]
+                    val isLunas = item.status == StatusIuran.LUNAS
+                    Row(
+                        modifier = Modifier
+                            .background(if (index % 2 == 0) RTWhite else RTCanvas.copy(alpha = 0.5f))
+                            .clickable { onRowClick(item) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${index + 1}", color = RTMuted, fontSize = 11.sp, modifier = Modifier.width(30.dp))
+                        Text(item.namaWarga, color = RTText, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, modifier = Modifier.width(140.dp))
+                        Text(item.kategoriNama, color = RTMuted, fontSize = 11.sp, modifier = Modifier.width(85.dp))
+                        Text(item.periodeNama, color = RTMuted, fontSize = 11.sp, modifier = Modifier.width(95.dp))
+                        Text("Rp${String.format("%,d", item.nominal).replace(',', '.')}", color = RTNavy, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.width(85.dp))
+                        Text(
+                            text = if (isLunas) "LUNAS" else "BELUM",
+                            color = if (isLunas) RTTeal else RTRed,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.width(80.dp)
+                        )
+                        Text(item.tanggalBayar ?: item.batasWaktu, color = RTMuted, fontSize = 11.sp, modifier = Modifier.width(90.dp))
+                    }
+                    HorizontalDivider(color = RTBorder.copy(alpha = 0.5f))
                 }
             }
         }

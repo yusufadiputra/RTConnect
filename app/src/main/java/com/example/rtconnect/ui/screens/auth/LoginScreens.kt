@@ -75,7 +75,8 @@ fun LoginScreen(
                 if (user.role == com.example.rtconnect.data.model.UserRole.ADMIN) {
                     onLoginAsAdmin()
                 } else {
-                    onLoginAsWarga()
+                    AppRepository.logout()
+                    errorMessage = "Aplikasi ini khusus untuk Pengurus/Admin RT 06 (mode audit & pencatatan internal)."
                 }
             } else {
                 errorMessage = result.exceptionOrNull()?.message ?: "Kombinasi akun atau kata sandi salah."
@@ -178,7 +179,7 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Satu portal akses untuk seluruh warga dan pengurus lingkungan rukun tetangga.",
+                        text = "Portal Internal Audit & Pencatatan Pengurus RT 06.",
                         style = MaterialTheme.typography.bodyMedium.copy(
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 13.sp,
@@ -527,7 +528,7 @@ fun LoginScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Akses Aman & Terintegrasi",
+                                text = "Akses Internal Pengurus RT",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     color = RTNavy,
@@ -535,7 +536,7 @@ fun LoginScreen(
                                 )
                             )
                             Text(
-                                text = "Data keluarga, tagihan sampah, dan laporan terenkripsi khusus untuk warga RT 06.",
+                                text = "Aplikasi khusus pencatatan warga, saldo iuran, peristiwa, dan kunjungan RT 06.",
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     color = RTNavy.copy(alpha = 0.8f),
                                     fontSize = 11.sp,

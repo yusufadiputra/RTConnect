@@ -23,6 +23,19 @@ object AppRepository {
     private val gson = Gson()
     private const val ACC_MARKER_PREFIX = "__RTCONNECT_ACC__:"
     private const val TARIF_MARKER_PREFIX = "__RTCONNECT_TARIF__:"
+    private const val PERISTIWA_MARKER_PREFIX = "__RTCONNECT_PERISTIWA__:"
+    private const val KUNJUNGAN_MARKER_PREFIX = "__RTCONNECT_KUNJUNGAN__:"
+    private const val WARGA_META_PREFIX = "__RTCONNECT_WARGA_META__:"
+
+    private data class StoredWargaMetaRecord(
+        val familyId: String = "",
+        val nik: String = "",
+        val tipeWarga: String = "PERMANEN",
+        val isKepalaKeluarga: Boolean = true,
+        val namaAnggotaKeluarga: String = ""
+    )
+
+    private val _wargaMetaMap = mutableMapOf<String, StoredWargaMetaRecord>()
 
     private data class StoredAccountRecord(
         val id: String,
@@ -1447,6 +1460,46 @@ object AppRepository {
                             }
                         }
                     }
+                    dto.title.startsWith(PERISTIWA_MARKER_PREFIX) -> {
+                        runCatching {
+                            val item = gson.fromJson(dto.content, PeristiwaRT::class.java)
+                            if (item != null) {
+                                val withId = if (dto.id != null) item.copy(id = dto.id) else item
+                                if (_peristiwaList.value.none { it.id == withId.id }) {
+                                    _peristiwaList.value = listOf(withId) + _peristiwaList.value
+                                }
+                            }
+                        }
+                    }
+                    dto.title.startsWith(KUNJUNGAN_MARKER_PREFIX) -> {
+                        runCatching {
+                            val item = gson.fromJson(dto.content, KunjunganRT::class.java)
+                            if (item != null) {
+                                val withId = if (dto.id != null) item.copy(id = dto.id) else item
+                                if (_kunjunganList.value.none { it.id == withId.id }) {
+                                    _kunjunganList.value = listOf(withId) + _kunjunganList.value
+                                }
+                            }
+                        }
+                    }
+                    dto.title.startsWith(WARGA_META_PREFIX) -> {
+                        runCatching {
+                            val meta = gson.fromJson(dto.content, StoredWargaMetaRecord::class.java)
+                            if (meta != null && meta.familyId.isNotBlank()) {
+                                _wargaMetaMap[meta.familyId] = meta
+                                _wargaList.value = _wargaList.value.map { w ->
+                                    if (w.id == meta.familyId) {
+                                        w.copy(
+                                            nikKepalaKeluarga = meta.nik.ifBlank { w.nikKepalaKeluarga },
+                                            tipeWarga = runCatching { TipeWarga.valueOf(meta.tipeWarga) }.getOrDefault(TipeWarga.PERMANEN),
+                                            isKepalaKeluarga = meta.isKepalaKeluarga,
+                                            namaAnggotaKeluarga = meta.namaAnggotaKeluarga
+                                        )
+                                    } else w
+                                }
+                            }
+                        }
+                    }
                     else -> {
                         normalAnnouncements.add(
                             Pengumuman(
@@ -1559,6 +1612,74 @@ object AppRepository {
         )
     )
     val penerimaBansosList: StateFlow<List<PenerimaBansos>> = _penerimaBansosList.asStateFlow()
+
+    private val _peristiwaList = MutableStateFlow<List<PeristiwaRT>>(emptyList())
+    val peristiwaList: StateFlow<List<PeristiwaRT>> = _peristiwaList.asStateFlow()
+
+    private val _kunjunganList = MutableStateFlow<List<KunjunganRT>>(emptyList())
+    val kunjunganList: StateFlow<List<KunjunganRT>> = _kunjunganList.asStateFlow()
+
+    fun addPeristiwa(peristiwa: PeristiwaRT) {
+        _peristiwaList.value = listOf(peristiwa) + _peristiwaList.value
+        repositoryScope.launch {
+            runCatching {
+                SupabaseClient.apiService.createAnnouncement(
+                    AnnouncementDto(
+                        title = "$PERISTIWA_MARKER_PREFIX${peristiwa.id}",
+                        content = gson.toJson(peristiwa),
+                        eventDate = peristiwa.tanggal,
+                        isPublished = false
+                    )
+                )
+            }.onFailure { Log.e(TAG, "Error create peristiwa", it) }
+        }
+    }
+
+    fun deletePeristiwa(id: String) {
+        _peristiwaList.value = _peristiwaList.value.filterNot { it.id == id }
+    }
+
+    fun addKunjungan(kunjungan: KunjunganRT) {
+        _kunjunganList.value = listOf(kunjungan) + _kunjunganList.value
+        repositoryScope.launch {
+            runCatching {
+                SupabaseClient.apiService.createAnnouncement(
+                    AnnouncementDto(
+                        title = "$KUNJUNGAN_MARKER_PREFIX${kunjungan.id}",
+                        content = gson.toJson(kunjungan),
+                        eventDate = kunjungan.tanggal,
+                        isPublished = false
+                    )
+                )
+            }.onFailure { Log.e(TAG, "Error create kunjungan", it) }
+        }
+    }
+
+    fun deleteKunjungan(id: String) {
+        _kunjunganList.value = _kunjunganList.value.filterNot { it.id == id }
+    }
+
+    fun saveWargaMeta(warga: Warga) {
+        val meta = StoredWargaMetaRecord(
+            familyId = warga.id,
+            nik = warga.nikKepalaKeluarga,
+            tipeWarga = warga.tipeWarga.name,
+            isKepalaKeluarga = warga.isKepalaKeluarga,
+            namaAnggotaKeluarga = warga.namaAnggotaKeluarga
+        )
+        _wargaMetaMap[warga.id] = meta
+        repositoryScope.launch {
+            runCatching {
+                SupabaseClient.apiService.createAnnouncement(
+                    AnnouncementDto(
+                        title = "$WARGA_META_PREFIX${warga.id}",
+                        content = gson.toJson(meta),
+                        isPublished = false
+                    )
+                )
+            }.onFailure { Log.e(TAG, "Error save warga meta", it) }
+        }
+    }
 
     private suspend fun fetchBansosFromSupabase() {
         try {

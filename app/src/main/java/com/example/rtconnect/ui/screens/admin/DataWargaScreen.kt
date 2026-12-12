@@ -32,6 +32,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.rtconnect.data.model.StatusAkun
 import com.example.rtconnect.data.model.StatusEkonomi
 import com.example.rtconnect.data.model.StatusIuran
+import com.example.rtconnect.data.model.TipeWarga
 import com.example.rtconnect.data.model.UserAccount
 import com.example.rtconnect.data.model.Warga
 import com.example.rtconnect.data.repository.AppRepository
@@ -50,31 +51,34 @@ fun DataWargaScreen(
     val wargaList by AppRepository.wargaList.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedFilterEkonomi by remember { mutableStateOf<StatusEkonomi?>(null) }
+    var selectedFilterTipe by remember { mutableStateOf<TipeWarga?>(null) }
 
     // Dialog state
     var showFormDialog by remember { mutableStateOf(false) }
     var editingWarga by remember { mutableStateOf<Warga?>(null) }
     var deletingWarga by remember { mutableStateOf<Warga?>(null) }
-    var registeringAccountWarga by remember { mutableStateOf<Warga?>(null) }
-    var showRegisterAccountDialog by remember { mutableStateOf(false) }
 
     // Filter Logic
     val filteredList = wargaList.filter { warga ->
         val matchesQuery = warga.namaKepalaKeluarga.contains(searchQuery, ignoreCase = true) ||
                 warga.noKk.contains(searchQuery) ||
+                warga.nikKepalaKeluarga.contains(searchQuery) ||
                 warga.blokRumah.contains(searchQuery, ignoreCase = true)
 
-        val matchesEkonomi = selectedFilterEkonomi == null || warga.statusEkonomi == selectedFilterEkonomi
+        val matchesTipe = selectedFilterTipe == null || warga.tipeWarga == selectedFilterTipe
 
-        matchesQuery && matchesEkonomi
+        matchesQuery && matchesTipe
     }
+
+    val totalKk = wargaList.count { it.isKepalaKeluarga }
+    val totalWargaBiasa = wargaList.count { !it.isKepalaKeluarga }
+    val totalJiwa = wargaList.sumOf { it.jumlahAnggota }
 
     Scaffold(
         topBar = {
             AdminTopAppBar(
                 title = "Data Warga RT 06",
-                subtitle = "${wargaList.size} Kepala Keluarga Terdaftar",
+                subtitle = "$totalKk KK • $totalJiwa Total Jiwa",
                 showBack = false
             )
         },
@@ -128,47 +132,29 @@ fun DataWargaScreen(
                 )
             }
 
-            // Quick Action Card: Daftarkan Akun Login Warga
+            // Ringkasan Kependudukan (Total KK, Warga Biasa, Kategori)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        registeringAccountWarga = null
-                        showRegisterAccountDialog = true
-                    },
+                    .clip(RoundedCornerShape(14.dp)),
                 colors = CardDefaults.cardColors(containerColor = RTMint.copy(alpha = 0.55f)),
                 border = androidx.compose.foundation.BorderStroke(1.dp, RTTeal.copy(alpha = 0.25f))
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(RTTeal),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(imageVector = Icons.Default.PersonAdd, contentDescription = null, tint = RTWhite, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(text = "Daftarkan Akun Login Warga", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = RTNavy))
-                            Text(text = "Buat akun login baru agar warga dapat masuk aplikasi", style = MaterialTheme.typography.bodySmall.copy(color = RTMuted, fontSize = 11.sp))
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(imageVector = Icons.Default.ChevronRight, contentDescription = null, tint = RTTeal, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        text = "Ringkasan Pencatatan Warga",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = RTNavy)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Kepala Keluarga (KK): $totalKk  •  Warga Biasa: $totalWargaBiasa  •  Total Jiwa: $totalJiwa",
+                        style = MaterialTheme.typography.bodySmall.copy(color = RTText, fontSize = 11.sp)
+                    )
+                    Text(
+                        text = "Permanen: ${wargaList.count { it.tipeWarga == TipeWarga.PERMANEN }}  •  Non-Permanen: ${wargaList.count { it.tipeWarga == TipeWarga.NON_PERMANEN }}  •  UMKM Mikro: ${wargaList.count { it.tipeWarga == TipeWarga.UMKM_MIKRO }}",
+                        style = MaterialTheme.typography.bodySmall.copy(color = RTMuted, fontSize = 11.sp)
+                    )
                 }
             }
 
@@ -182,30 +168,21 @@ fun DataWargaScreen(
             ) {
                 item {
                     FilterChip(
-                        selected = selectedFilterEkonomi == null,
-                        onClick = {
-                            selectedFilterEkonomi = null
-                        },
+                        selected = selectedFilterTipe == null,
+                        onClick = { selectedFilterTipe = null },
                         label = { Text("Semua (${wargaList.size})") }
                     )
                 }
-                item {
-                    FilterChip(
-                        selected = selectedFilterEkonomi == StatusEkonomi.REGULER,
-                        onClick = {
-                            selectedFilterEkonomi = if (selectedFilterEkonomi == StatusEkonomi.REGULER) null else StatusEkonomi.REGULER
-                        },
-                        label = { Text("Reguler") }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = selectedFilterEkonomi == StatusEkonomi.PENGUSAHA,
-                        onClick = {
-                            selectedFilterEkonomi = if (selectedFilterEkonomi == StatusEkonomi.PENGUSAHA) null else StatusEkonomi.PENGUSAHA
-                        },
-                        label = { Text("Pengusaha") }
-                    )
+                TipeWarga.values().forEach { tipe ->
+                    item {
+                        FilterChip(
+                            selected = selectedFilterTipe == tipe,
+                            onClick = {
+                                selectedFilterTipe = if (selectedFilterTipe == tipe) null else tipe
+                            },
+                            label = { Text(tipe.label) }
+                        )
+                    }
                 }
             }
 
@@ -234,10 +211,7 @@ fun DataWargaScreen(
                             onDelete = {
                                 deletingWarga = warga
                             },
-                            onRegisterAccount = {
-                                registeringAccountWarga = warga
-                                showRegisterAccountDialog = true
-                            }
+                            onRegisterAccount = {}
                         )
                     }
                 }
@@ -256,19 +230,8 @@ fun DataWargaScreen(
                 } else {
                     AppRepository.updateWarga(warga)
                 }
+                AppRepository.saveWargaMeta(warga)
                 showFormDialog = false
-            }
-        )
-    }
-
-    // Modal Daftarkan Akun Warga
-    if (showRegisterAccountDialog) {
-        DaftarAkunWargaDialog(
-            initialWarga = registeringAccountWarga,
-            wargaList = wargaList,
-            onDismiss = {
-                showRegisterAccountDialog = false
-                registeringAccountWarga = null
             }
         )
     }
@@ -501,9 +464,12 @@ fun WargaFormDialog(
     var noHp by remember { mutableStateOf(initialWarga?.noHp ?: "") }
     var jumlahAnggota by remember { mutableStateOf((initialWarga?.jumlahAnggota ?: 1).toString()) }
     var statusEkonomi by remember { mutableStateOf(initialWarga?.statusEkonomi ?: StatusEkonomi.REGULER) }
+    var tipeWarga by remember { mutableStateOf(initialWarga?.tipeWarga ?: TipeWarga.PERMANEN) }
+    var isKepalaKeluarga by remember { mutableStateOf(initialWarga?.isKepalaKeluarga ?: true) }
+    var namaAnggotaKeluarga by remember { mutableStateOf(initialWarga?.namaAnggotaKeluarga ?: "") }
 
-    // Opsi Buat Akun Sekaligus (khusus tambah warga baru)
-    var buatAkunSekaligus by remember { mutableStateOf(initialWarga == null) }
+    // Opsi Buat Akun Sekaligus (dinonaktifkan karena aplikasi khusus internal Admin RT)
+    var buatAkunSekaligus by remember { mutableStateOf(false) }
     var akunEmail by remember { mutableStateOf("") }
     var akunPassword by remember { mutableStateOf("warga123") }
 
@@ -623,6 +589,47 @@ fun WargaFormDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                FormLabel("Kategori Warga (Sesuai KTP/Usaha)")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TipeWarga.values().forEach { tipe ->
+                        FilterChip(
+                            selected = tipeWarga == tipe,
+                            onClick = { tipeWarga = tipe },
+                            label = { Text(tipe.label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                FormLabel("Status dalam Keluarga")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = isKepalaKeluarga,
+                        onClick = { isKepalaKeluarga = true },
+                        label = { Text("Kepala Keluarga (KK)", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = !isKepalaKeluarga,
+                        onClick = { isKepalaKeluarga = false },
+                        label = { Text("Warga Biasa", fontSize = 11.sp) }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                FormLabel("Catatan Nama Anggota Keluarga (Opsional)")
+                OutlinedTextField(
+                    value = namaAnggotaKeluarga,
+                    onValueChange = { namaAnggotaKeluarga = it },
+                    placeholder = { Text("Contoh: Siti (Istri), Andi (Anak)", color = RTMuted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    maxLines = 2
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
                 FormLabel("Kategori Status Ekonomi")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusEkonomi.values().forEach { status ->
@@ -634,8 +641,8 @@ fun WargaFormDialog(
                     }
                 }
 
-                // Opsi Daftarkan Akun Login Sekaligus
-                if (initialWarga == null) {
+                // Opsi Daftarkan Akun Login Sekaligus dihapus (mode internal Admin RT)
+                if (false && initialWarga == null) {
                     Spacer(modifier = Modifier.height(14.dp))
                     HorizontalDivider(color = RTBorder)
                     Spacer(modifier = Modifier.height(10.dp))
@@ -739,7 +746,10 @@ fun WargaFormDialog(
                                     StatusEkonomi.PENGUSAHA -> "Pengusaha"
                                     StatusEkonomi.SUBSIDI -> "Subsidi"
                                 },
-                                statusIuran = initialWarga?.statusIuran ?: StatusIuran.BELUM_DIBAYAR
+                                statusIuran = initialWarga?.statusIuran ?: StatusIuran.BELUM_DIBAYAR,
+                                tipeWarga = tipeWarga,
+                                isKepalaKeluarga = isKepalaKeluarga,
+                                namaAnggotaKeluarga = namaAnggotaKeluarga.trim()
                             )
 
                             val emailToSave = if (initialWarga == null && buatAkunSekaligus) akunEmail.trim() else null

@@ -46,10 +46,19 @@ data class Warga(
     val statusAkun: StatusAkun = StatusAkun.AKTIF,
     val statusIuran: StatusIuran = StatusIuran.LUNAS,
     val customTarifNominal: Long? = null,
-    val catatanTarif: String? = null
+    val catatanTarif: String? = null,
+    val tipeWarga: TipeWarga = TipeWarga.PERMANEN,
+    val isKepalaKeluarga: Boolean = true,
+    val namaAnggotaKeluarga: String = ""
 ) {
     val namaLengkap: String get() = namaKepalaKeluarga
     val nomorKk: String get() = noKk
+}
+
+enum class TipeWarga(val label: String, val keterangan: String) {
+    PERMANEN("Permanen", "KTP Warga Lokal"),
+    NON_PERMANEN("Non-Permanen", "KTP Luar / Pendatang"),
+    UMKM_MIKRO("UMKM Mikro", "Usaha Mikro Kecil")
 }
 
 enum class StatusEkonomi {
@@ -222,4 +231,22 @@ data class ActivityLog(
     val priority: AlertPriority = AlertPriority.LOW,
     val createdAt: String = "",
     val dateIso: String = ""
+)
+
+// Catatan Peristiwa Masa Lampau RT
+data class PeristiwaRT(
+    val id: String = UUID.randomUUID().toString(),
+    val judul: String,
+    val deskripsi: String,
+    val tanggal: String, // format YYYY-MM-DD atau DD/MM/YYYY
+    val fotoUri: String? = null
+)
+
+// Catatan Kunjungan RT
+data class KunjunganRT(
+    val id: String = UUID.randomUUID().toString(),
+    val namaTamu: String,
+    val keperluan: String,
+    val tanggal: String,
+    val fotoUri: String? = null
 )

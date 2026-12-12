@@ -52,7 +52,6 @@ fun RTConnectApp() {
         Screen.AdminProfil.route
     )
 
-    val showWargaBottomBar = currentRoute in wargaBottomRoutes
     val showAdminBottomBar = currentRoute in adminBottomRoutes
     val isAdminRoute = currentRoute.startsWith("admin_")
     val isDarkHeaderScreen = currentRoute == Screen.Splash.route ||
@@ -108,35 +107,19 @@ fun RTConnectApp() {
             ) {
                 Scaffold(
                     bottomBar = {
-                        when {
-                            showWargaBottomBar -> {
-                                RTBottomBar(
-                                    currentRoute = currentRoute,
-                                    onNavigate = { route ->
-                                        navController.navigate(route) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
+                        if (showAdminBottomBar) {
+                            AdminBottomBar(
+                                currentRoute = currentRoute,
+                                onNavigate = { route ->
+                                    navController.navigate(route) {
+                                        popUpTo(Screen.AdminDashboard.route) {
+                                            saveState = true
                                         }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                )
-                            }
-                            showAdminBottomBar -> {
-                                AdminBottomBar(
-                                    currentRoute = currentRoute,
-                                    onNavigate = { route ->
-                                        navController.navigate(route) {
-                                            popUpTo(Screen.AdminDashboard.route) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                )
-                            }
+                                }
+                            )
                         }
                     },
                     containerColor = RTCanvas
@@ -144,7 +127,7 @@ fun RTConnectApp() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(bottom = if (showWargaBottomBar || showAdminBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
+                            .padding(bottom = if (showAdminBottomBar) innerPadding.calculateBottomPadding() else 0.dp)
                     ) {
                         NavHost(
                             navController = navController,
@@ -178,8 +161,9 @@ fun RTConnectApp() {
                             // ==========================================
                             composable(Screen.Login.route) {
                                 LoginScreen(
+                                    initialRole = LoginRole.ADMIN,
                                     onLoginAsWarga = {
-                                        navController.navigate(Screen.Beranda.route) {
+                                        navController.navigate(Screen.AdminDashboard.route) {
                                             popUpTo(Screen.Login.route) { inclusive = true }
                                         }
                                     },
@@ -259,9 +243,7 @@ fun RTConnectApp() {
                             }
 
                             composable(Screen.AdminLaporan.route) {
-                                KelolaLaporanAdminScreen(
-                                    onBackClick = { navController.navigate(Screen.AdminDashboard.route) }
-                                )
+                                CatatanPeristiwaKunjunganScreen()
                             }
 
                             composable(Screen.AdminPengumuman.route) {
