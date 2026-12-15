@@ -1,0 +1,17 @@
+*.iml
+.gradle
+/local.properties
+.idea/
+.kotlin/
+.DS_Store
+/build
+build/
+app/build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Backend API & kredensial MySQL lokal
+backend_mysql_kelompok1/
+app/src/main/java/com/example/rtconnect/data/network/ApiConfig.kt
